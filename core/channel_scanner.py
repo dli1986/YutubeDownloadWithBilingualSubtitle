@@ -28,7 +28,7 @@ import logging
 import yaml
 import yt_dlp
 from pathlib import Path
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +114,98 @@ def _append_to_archive(archive_file: str, video_ids: List[str]) -> None:
             f.write(f"youtube {vid_id}\n")
 
 
+def _create_backfill_queue(config: dict, url: str, queue_file: str,
+                            cache_manager, min_secs: int) -> int:
+    """
+    【首次启用 backfill】创建回填队列文件。
+    拉取频道完整历史（最旧优先），过滤掉 cache 中已处理的，写入队列文件。
+    队列文件格式与 archive 相同：每行 "youtube <video_id>"
+    """
+    opts = {
+        'quiet':          True,
+        'no_warnings':    True,
+        'extract_flat':   True,
+        'skip_download':  True,
+        'playlistreverse': True,   # 最旧优先
+        'playlistend':    10000,
+        'match_filter':   yt_dlp.utils.match_filter_func(f"duration >= {min_secs}"),
+    }
+    _inject_cookies(opts, config)
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        entries = (info or {}).get('entries') or []
+
+        queued = []
+        for entry in entries:
+            if not entry:
+                continue
+            vid_id = entry.get('id')
+            if not vid_id:
+                continue
+            # flat 模式下 match_filter 不可靠，在 Python 层显式过滤时长
+            # （与常规扫描保持一致：duration=None 的私有/直播视频不过滤）
+            duration = entry.get('duration') or 0
+            if duration and duration < min_secs:
+                continue
+            vid_url = f"https://www.youtube.com/watch?v={vid_id}"
+            if not cache_manager.is_processed(vid_url):
+                queued.append(vid_id)
+
+        with open(queue_file, 'w', encoding='utf-8') as f:
+            for vid_id in queued:
+                f.write(f"youtube {vid_id}\n")
+
+        return len(queued)
+    except Exception as e:
+        logger.warning(f"  创建回填队列失败: {e}")
+        return 0
+
+
+def _pop_from_backfill_queue(queue_file: str, cache_manager,
+                              ch_id: str, ch_type: str) -> Optional[Dict]:
+    """
+    从回填队列中取出第一个未处理的视频，同时清理已处理的条目，更新队列文件。
+    返回 video_entry dict，若队列已空则返回 None。
+    """
+    if not os.path.exists(queue_file):
+        return None
+
+    with open(queue_file, encoding='utf-8') as f:
+        lines = [l.strip() for l in f if l.strip()]
+
+    remaining = []
+    picked = None
+
+    for line in lines:
+        parts = line.split()
+        vid_id = parts[-1] if parts else ''
+        if not vid_id:
+            continue
+        vid_url = f"https://www.youtube.com/watch?v={vid_id}"
+
+        if cache_manager.is_processed(vid_url):
+            pass   # 已处理，从队列中清除（不写回）
+        elif picked is None:
+            picked = {
+                'url':        vid_url,
+                'type':       ch_type,
+                'channel_id': ch_id,
+                'note':       f'backfill:{ch_id}',
+            }
+            # 已消费，不写回
+        else:
+            remaining.append(line)   # 保留待后续运行
+
+    # 回写剩余队列
+    with open(queue_file, 'w', encoding='utf-8') as f:
+        for line in remaining:
+            f.write(line + '\n')
+
+    return picked
+
+
 def _channel_url(channel_id: str) -> str:
     """将 channel_id 或 @handle 转为视频列表 URL。"""
     if channel_id.startswith('@'):
@@ -125,7 +217,8 @@ def _channel_url(channel_id: str) -> str:
         return channel_id
 
 
-def scan_channels(config: dict, channels_file: str = './channels.yaml') -> List[Dict]:
+def scan_channels(config: dict, channels_file: str = './channels.yaml',
+                  cache_manager=None) -> List[Dict]:
     """
     扫描所有订阅频道，返回新视频的 video_entry 列表。
     每个 entry 格式与 videos.txt 解析结果一致：
@@ -222,6 +315,28 @@ def scan_channels(config: dict, channels_file: str = './channels.yaml') -> List[
         except Exception as e:
             logger.warning(f"  扫描频道 {ch_id} 失败: {e}")
             continue
+
+        # ── Backfill：每次从历史队列中取一个旧视频 ──────────────────────
+        if ch.get('backfill', False) and cache_manager is not None:
+            backfill_per_run = int(ch.get('backfill_per_run', 1))
+            queue_file = ch.get('backfill_queue_file') or \
+                         os.path.join(cache_dir, f"channel_{safe_id}.backfill_queue")
+
+            # 首次启用 backfill：建立历史队列
+            if not os.path.exists(queue_file):
+                logger.info(f"  [{ch_id}] 首次启用 backfill，正在建立历史队列（最旧优先）...")
+                count = _create_backfill_queue(config, url, queue_file, cache_manager, min_secs)
+                logger.info(f"  [{ch_id}] 回填队列建立完成，共 {count} 个历史视频待回填")
+
+            for _ in range(backfill_per_run):
+                entry = _pop_from_backfill_queue(queue_file, cache_manager, ch_id, ch_type)
+                if entry:
+                    new_entries.append(entry)
+                    logger.info(f"  [{ch_id}] backfill 入队: {entry['url']}")
+                else:
+                    logger.info(f"  [{ch_id}] backfill 队列已空，全部历史视频均已处理")
+                    break
+        # ────────────────────────────────────────────────────────────────
 
     logger.info(f"频道扫描完成，共新增 {len(new_entries)} 个视频入队")
     return new_entries

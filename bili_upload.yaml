@@ -97,6 +97,7 @@ upload_rules:
     tid: 231                # 科技 > 计算机技术
     # 李宏毅课程：系列已有，合集待建（建好后填入 season_id）
     season_id: 8033403         # ← 待建合集后填入
+    section_id: 8926148
     series_id: 5116053         # ← 填入 系列·李宏毅人工智能课程 的 series_id
     series_id:
       "@HungyiLeeNTU": 5116053

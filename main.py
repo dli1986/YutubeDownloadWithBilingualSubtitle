@@ -529,7 +529,7 @@ class SubtitleGenerator:
         # ── [0] 频道扫描：发现新视频并前置入队 ───────────────────────────
         logger.info("\n" + "="*50)
         logger.info("扫描订阅频道（channels.yaml）...")
-        channel_entries = scan_channels(self.config, channels_file)
+        channel_entries = scan_channels(self.config, channels_file, self.cache_manager)
         # ────────────────────────────────────────────────────────────
 
         video_list = load_video_urls(videos_file)

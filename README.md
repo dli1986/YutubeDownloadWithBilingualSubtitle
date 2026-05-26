@@ -49,9 +49,15 @@
 
 6. **自动上传至 Bilibili**
    - 处理完成后自动投稿到B站
+   - **B站标题自动翻译为中文**：LLM 翻译标题，保留技术术语/缩写/品牌名，翻译失败静默回退原英文
    - 根据视频类型和来源频道自动匹配合集、系列
    - 扫码登录，凭证本地持久化，无需每次登录
    - 上传状态写回缓存，支持断点续传和失败重试
+
+7. **历史视频回填（backfill）**
+   - 对指定频道（如儿童教育），每次运行自动从历史队列取一个旧视频处理
+   - 无需人工翻查 YouTube 历史，渐进式覆盖过往内容
+   - 按频道独立开关（`backfill: true`），技术/访谈类频道默认关闭
 
 ## 🛠️ 技术栈
 
@@ -202,6 +208,7 @@ channels.yaml
    - 多LLM提供商支持
    - 视频类型识别和风格调整
    - 批量翻译优化
+   - **标题翻译**：`translate_title()` 专用方法，低温度（0.1）确保稳定，保留专有名词
 
 4. **subtitle_merger.py** - 字幕合并模块
    - 时间轴对齐算法
@@ -223,6 +230,7 @@ channels.yaml
    - 读取 `channels.yaml` 订阅列表
    - 增量扫描，只返回新视频（archive 去重）
    - 注入 `channel_id` 字段供上传路由使用
+   - **backfill**：对启用回填的频道，每次运行额外从历史队列（`channel_<id>.backfill_queue`）取一个旧视频入队
 
 8. **uploader/bilibili_uploader.py** - B站上传模块
    - 扫码登录，凭证持久化（`cache/bili_cookies.json`）
@@ -387,6 +395,11 @@ upload_rules:
       "@AIDailyBrief":   5116045
       _default: 5116045    # videos.txt 手动添加的走这里
     tags: ["AI", "双字幕", "YouTube"]
+    # title_template 可用变量：
+    #   {title}      → 中文标题（LLM 翻译，保留术语；失败时回退原英文）
+    #   {title_en}   → 原英文标题（始终为英文）
+    #   {youtube_url}→ YouTube 原链接
+    #   {channel}    → 频道显示名
     title_template: "{title}"
     desc_template: "英文原视频：{youtube_url}\n双语字幕由AI自动生成。"
     is_reprint: true
@@ -486,12 +499,40 @@ channels:
 > 正常频道每周发布 1-5 条，200 条足以覆盖数月积累，同时避免翻遍全部历史。
 > 因为有 archive 过滤，实际返回的新视频条数通常是 0-5 条。
 
+#### 历史视频回填（backfill）
+
+对内容有长期价值的频道（如儿童教育），可启用 backfill，每次运行自动额外处理一个历史旧视频，无需手工翻查：
+
+```yaml
+channels:
+  - id: "@SuperSimpleSongs"
+    type: "baby"
+    min_duration_mins: 30
+    backfill: true           # 开启历史回填
+    backfill_per_run: 1      # 每次取几个（可选，默认 1）
+```
+
+**工作原理：**
+```
+首次设置 backfill: true
+  → 拉取频道完整历史（最旧优先），过滤已处理，写入 channel_<id>.backfill_queue
+
+后续每次运行
+  → 从队列头取 1 个未处理的旧视频，加入本次处理队列
+  → 已通过 videos.txt 处理过的视频会被自动跳过（不重复处理）
+  → 队列耗尽时自动停止并提示
+```
+
+> **适用场景**：儿童教育（@SuperSimpleSongs、@msrachel 等）历史内容同样有价值，且频道更新不快。
+> 技术/访谈类频道（@matthew_berman 等）不启用，只追踪最新内容即可。
+
 #### 文件说明
 
 | 文件 | 用途 |
 |------|------|
 | `channels.yaml` | 频道订阅列表（人工维护） |
 | `cache/channel_<id>.archive` | 每个频道独立的已处理 ID 档案 |
+| `cache/channel_<id>.backfill_queue` | backfill 历史队列（`backfill: true` 时自动创建） |
 | `videos.txt` | 一次性手动补充（仍完全有效） |
 
 `videos.txt` 与 `channels.yaml` 并存：频道订阅负责自动追踪，`videos.txt` 用于手动添加单条视频（如特定历史内容）。
@@ -501,10 +542,14 @@ channels:
 1. 编辑 `videos.txt` 添加视频URL：
 
 ```txt
-https://www.youtube.com/watch?v=xxxxx baby 儿童学习视频
-https://www.youtube.com/watch?v=yyyyy tech Python教程
-https://www.youtube.com/watch?v=zzzzz interview 技术访谈
+# 格式: URL  type  [@channel]  [备注]   （@channel 可选，不填时自动从 yt-dlp 元数据识别）
+https://www.youtube.com/watch?v=xxxxx baby @SuperSimplePlay 儿童学习视频
+https://www.youtube.com/watch?v=yyyyy tech                  Python教程
+https://www.youtube.com/watch?v=zzzzz interview             技术访谈
 ```
+
+`@channel` 字段决定 B站上传时归入哪个系列（对应 `bili_upload.yaml` 中 `series_id` 映射）。
+省略时程序从 yt-dlp 下载元数据中自动提取频道 handle（`uploader_id`），通常无需手填。
 
 2. 运行主程序：
 
