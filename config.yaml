@@ -47,8 +47,8 @@ transcriber:
 
 # LLM翻译配置
 translator:
-  # 默认提供商（ollama/openai/claude）
-  default_provider: "ollama"
+  # 默认提供商（ollama/openai/claude/github_copilot）
+  default_provider: "github_copilot"
   
   # 批量翻译条数（建议5条）
   # 滚动字幕（每条内容与相邻条重叠）时，过大的batch会导致LLM跳过重复项
@@ -84,6 +84,20 @@ translator:
   claude:
     api_key: ""  # 从环境变量ANTHROPIC_API_KEY读取
     model: "claude-3-sonnet-20240229"
+    temperature: 0.3
+    translation_temperature: 0.6
+
+  # GitHub Copilot配置（需要公司/个人 Copilot 订阅）
+  # 启用方式：设置环境变量 COPILOT_ENABLED=true 或将 enabled 改为 true
+  # 认证方式（优先级从高到低）：
+  #   1. COPILOT_GITHUB_TOKEN 环境变量（推荐: gh auth token 获取）
+  #   2. GH_TOKEN / GITHUB_TOKEN 环境变量
+  #   3. copilot CLI 已登录凭证（运行过 copilot login）
+  #   4. gh CLI 已登录凭证（运行过 gh auth login）
+  # 首次使用前运行：pip install github-copilot-sdk && python -m copilot download-runtime
+  github_copilot:
+    enabled: false
+    model: "claude-sonnet-4.6"   # 可选: claude-sonnet-5, claude-sonnet-4.6, gpt-5.4, gpt-5.5 等
     temperature: 0.3
     translation_temperature: 0.6
 

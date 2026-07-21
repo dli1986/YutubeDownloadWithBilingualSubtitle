@@ -1,6 +1,6 @@
 """
 LLM翻译模块
-支持多种LLM提供商（Ollama、OpenAI、Claude）进行字幕翻译
+支持多种LLM提供商（Ollama、OpenAI、Claude、GitHub Copilot）进行字幕翻译
 根据视频类型调整翻译风格
 """
 
@@ -66,6 +66,23 @@ class LLMTranslator:
                 logger.info("Claude客户端初始化成功")
         except Exception as e:
             logger.warning(f"Claude客户端初始化失败: {e}")
+
+        # GitHub Copilot客户端（需 COPILOT_ENABLED=true 或 config 中 enabled: true）
+        copilot_cfg = self.config.get('github_copilot', {})
+        copilot_enabled = (
+            copilot_cfg.get('enabled', False)
+            or os.getenv('COPILOT_ENABLED', '').lower() in ('1', 'true', 'yes')
+        )
+        if copilot_enabled:
+            try:
+                import atexit
+                from .providers.github_copilot import GithubCopilotProvider
+                provider = GithubCopilotProvider(copilot_cfg)
+                if provider.initialize():
+                    self.clients['github_copilot'] = provider
+                    atexit.register(provider.shutdown)
+            except Exception as e:
+                logger.warning(f"GitHub Copilot客户端初始化失败: {e}")
     
     def get_translation_prompt(self, video_type: str, text: str) -> str:
         """
@@ -193,6 +210,19 @@ Translation:"""
             logger.error(f"Claude翻译失败: {e}")
             return None
     
+    def translate_with_github_copilot(self, text: str, video_type: str) -> Optional[str]:
+        """使用GitHub Copilot翻译"""
+        if 'github_copilot' not in self.clients:
+            logger.error("GitHub Copilot客户端未初始化，请确认 COPILOT_ENABLED=true 且已完成认证")
+            return None
+
+        try:
+            prompt = self.get_translation_prompt(video_type, text)
+            return self.clients['github_copilot'].call(prompt)
+        except Exception as e:
+            logger.error(f"GitHub Copilot翻译失败: {e}")
+            return None
+
     def translate_title(self, title: str, video_type: str = 'general') -> str:
         """
         将英文视频标题翻译为中文（B站上传用）。
@@ -251,6 +281,13 @@ Translation:"""
                     messages=[{"role": "user", "content": prompt}],
                 )
                 result = response.content[0].text.strip()
+            elif provider == 'github_copilot':
+                if 'github_copilot' not in self.clients:
+                    logger.warning("标题翻译：GitHub Copilot 未初始化，使用原标题")
+                    return title
+                result = self.clients['github_copilot'].call(prompt)
+                if result:
+                    result = result.strip()
         except Exception as e:
             logger.warning(f"标题翻译失败，使用原标题: {e}")
             return title
@@ -275,6 +312,8 @@ Translation:"""
             return self.translate_with_openai(text, video_type)
         elif provider == 'claude':
             return self.translate_with_claude(text, video_type)
+        elif provider == 'github_copilot':
+            return self.translate_with_github_copilot(text, video_type)
         else:
             logger.error(f"不支持的提供商: {provider}")
             return None
@@ -428,6 +467,9 @@ Translation:"""
                     messages=[{"role": "user", "content": prompt}]
                 )
                 return resp.content[0].text.strip()
+
+            elif provider == 'github_copilot' and 'github_copilot' in self.clients:
+                return self.clients['github_copilot'].call(prompt)
         except Exception as e:
             logger.error(f"_call_llm_raw 失败: {e}")
         return None

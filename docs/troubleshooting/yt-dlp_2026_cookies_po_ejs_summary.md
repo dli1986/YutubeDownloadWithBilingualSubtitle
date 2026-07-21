@@ -124,8 +124,22 @@ ydl_opts = {
 
 ```bash
 pip install -U bgutil-ytdlp-pot-provider
-docker run --rm -p 4416:4416 brainicism/bgutil-ytdlp-pot-provider
+
+# 标准启动（无企业代理环境）
 docker run --name bgutil-provider --rm -p 4416:4416 brainicism/bgutil-ytdlp-pot-provider
+
+# Cisco Umbrella 企业代理环境（SSL MITM）— 推荐：注入企业 CA 证书
+# cert 路径为 Windows 导出后通过 WSL /mnt/c 挂载
+docker run --name bgutil-provider --rm -p 4416:4416 \
+  -e NODE_EXTRA_CA_CERTS=/cert/umbrella.pem \
+  -v /mnt/c/Users/dli/AppData/Local/Temp/cisco_umbrella_root.pem:/cert/umbrella.pem \
+  brainicism/bgutil-ytdlp-pot-provider
+
+# Cisco Umbrella 企业代理环境 — 最简方案：禁用 Node.js SSL 验证（仅本机工具可接受）
+docker run --name bgutil-provider --rm -p 4416:4416 \
+  -e NODE_TLS_REJECT_UNAUTHORIZED=0 \
+  brainicism/bgutil-ytdlp-pot-provider
+
 https://github.com/Brainicism/bgutil-ytdlp-pot-provider
 ```
 
