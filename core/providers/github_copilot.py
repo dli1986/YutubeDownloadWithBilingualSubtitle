@@ -111,26 +111,20 @@ class GithubCopilotProvider:
             return False
 
     def shutdown(self):
-        """Gracefully stop the CLI process and the background loop.
+        """Stop the background event loop.
 
-        Called via atexit during interpreter shutdown.  At that point the
-        ThreadPoolExecutor inside asyncio may already be tearing down, so any
-        RuntimeError from run_in_executor is expected and silently suppressed.
+        Called via atexit.  We intentionally skip client.stop() here: sending
+        a JSON-RPC shutdown message during interpreter teardown races with
+        Python's global ThreadPoolExecutor shutdown (_global_shutdown flag in
+        concurrent.futures.thread) and produces a noisy RuntimeError + WARNING
+        from inside the SDK before we can intercept it.
+
+        The background thread is daemonised, so Python will kill it (and the
+        CLI subprocess) automatically when the process exits.
         """
         if not self._ready:
             return
         self._ready = False
-        if self._client and self._loop and self._loop.is_running():
-            try:
-                future = asyncio.run_coroutine_threadsafe(
-                    self._client.stop(), self._loop
-                )
-                future.result(timeout=5)
-            except RuntimeError:
-                # Executor already shut down during interpreter exit — safe to ignore.
-                pass
-            except Exception:
-                pass
         self._cleanup_loop()
         logger.debug("GitHub Copilot 客户端已关闭")
 
