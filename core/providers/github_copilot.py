@@ -173,7 +173,7 @@ class GithubCopilotProvider:
         done = asyncio.Event()
 
         # A fresh session per call → no residual translation context
-        async with await self._client.create_session(
+        session = await self._client.create_session(
             on_permission_request=PermissionHandler.approve_all,
             model=self.model,
             # Replace the default Copilot CLI system prompt with a minimal one.
@@ -182,8 +182,9 @@ class GithubCopilotProvider:
                 "mode": "replace",
                 "content": "You are a helpful assistant. Answer concisely.",
             },
-        ) as session:
-
+        )
+        session_id = session.session_id
+        try:
             def on_event(event):
                 nonlocal result
                 match event.data:
@@ -195,6 +196,9 @@ class GithubCopilotProvider:
             session.on(on_event)
             await session.send(prompt)
             await done.wait()
+        finally:
+            await session.destroy()
+            await self._client.delete_session(session_id)
 
         return result
 
