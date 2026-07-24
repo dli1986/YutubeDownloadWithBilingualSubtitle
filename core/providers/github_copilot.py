@@ -197,7 +197,6 @@ class GithubCopilotProvider:
             await session.send(prompt)
             await done.wait()
         finally:
-            await session.destroy()
             await self._client.delete_session(session_id)
 
         return result
