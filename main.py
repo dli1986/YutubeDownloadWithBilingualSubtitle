@@ -17,6 +17,7 @@ from core.translator import LLMTranslator
 from core.subtitle_merger import SubtitleMerger
 from core.video_processor import VideoProcessor
 from core.channel_scanner import scan_channels
+from core.media_cleanup import cleanup_old_media
 from uploader.bilibili_uploader import BilibiliUploader
 
 
@@ -616,7 +617,11 @@ def main():
     
     try:
         generator = SubtitleGenerator(args.config)
-        
+
+        # 每次运行前清理超过 media_retention_days 的视频文件（释放磁盘空间）
+        # 只删除 .mp4 等大文件；SRT/json3/archive/processed_videos.json 永不删除
+        cleanup_old_media(generator.config)
+
         if args.embed_only:
             generator.embed_only(args.embed_only)
         elif args.reprocess_subtitle:

@@ -172,6 +172,10 @@ cache:
   output_dir: "./output"
   # 缓存数据库文件
   db_file: "./cache/processed_videos.json"
+  # 媒体文件自动清理：保留最近 N 天内处理的视频文件（0 = 禁用）
+  # 超过该天数的 .mp4 会从 cache/ 和 output/ 中删除
+  # SRT 字幕、json3 转录、channel archive 等小文件永不删除
+  media_retention_days: 30
 
 # 日志配置
 logging:
