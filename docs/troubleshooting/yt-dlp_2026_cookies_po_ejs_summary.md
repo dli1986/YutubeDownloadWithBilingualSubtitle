@@ -267,8 +267,8 @@ pip install -U yt-dlp-getpot-wpc
 
 #### 前置条件
 
-- **不能使用公司 MDM 管控的 Chrome**（DevTools Protocol 可能被禁用）
-- 使用 portable Chromium（下载地址：https://download-chromium.appspot.com/?platform=Win_x64）
+- **不能使用公司 MDM 管控的 Chrome**（DevTools Protocol 可能被禁用，且公司 Chrome 新标签页会被注入 Okta/SSO 门户，导致 nodriver 无法建立 WebSocket 控制连接，报错 `'NoneType' object has no attribute 'send'`；换家用网络也无效，因为问题在 Chrome 本身而非网络）
+- 使用 portable Chromium（下载地址：https://download-chromium.appspot.com/?platform=Win_x64 ，解压后路径示例：`C:\Users\dli\Downloads\chrome-win\chrome-win\chrome.exe`）
 - nodriver 版本需兼容 WPC（若出现 `'NoneType' object has no attribute 'send'`，降级 nodriver）：
 
 ```bash
