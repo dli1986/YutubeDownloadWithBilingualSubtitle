@@ -50,6 +50,16 @@ class VideoDownloader:
             logger.debug(f"使用 cookies 文件: {self.config['cookies_file']}")
         return ydl_opts
 
+    def _apply_wpc(self, ydl_opts: dict) -> dict:
+        """注入 WPC provider 配置（真实浏览器 PO Token，解决 html5_generate_content_po_token 实验 403）"""
+        wpc_path = self.config['wpc_browser_path']
+        ea = ydl_opts.setdefault('extractor_args', {})
+        ea['youtubepot-wpc'] = {'browser_path': [wpc_path]}
+        # bgutil plugin has higher priority in yt-dlp; point it to a refused port so WPC is used
+        ea.setdefault('youtubepot-bgutilhttp', {})['base_url'] = 'http://127.0.0.1:9'
+        logger.info(f"PO Token provider: WPC (browser={wpc_path})")
+        return ydl_opts
+
     def _wait_if_needed(self):
         """
         随机等待30-90秒（方案C），模拟人类行为，降低速率限制触发概率
@@ -296,8 +306,6 @@ class VideoDownloader:
         ydl_opts = {
             'format': format_str,
             "ratelimit": 1_500_000,           # 约 1.5MB/s
-            "sleep_interval": 20,
-            "max_sleep_interval": 45,
             'outtmpl': os.path.join(output_dir, '%(id)s.%(ext)s'),
             'merge_output_format': 'mp4',
             # 同步下载英文字幕 - 优先人工字幕，fallback 自动 CC
@@ -335,6 +343,12 @@ class VideoDownloader:
         if self.config.get('proxy'):
             ydl_opts['proxy'] = self.config['proxy']
         self._apply_cookies(ydl_opts)
+
+        pot_provider = self.config.get('pot_provider', 'bgutil')
+        if pot_provider == 'wpc':
+            self._apply_wpc(ydl_opts)
+        else:
+            logger.debug("PO Token provider: bgutil")
 
         for attempt in range(self.max_retries):
             try:

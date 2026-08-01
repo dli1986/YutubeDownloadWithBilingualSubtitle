@@ -31,6 +31,11 @@ downloader:
   cookies_from_browser_profile: "axhlto60.yt_youtube"
   # 方式2：手动导出的 cookies 文件（备用）
   cookies_file: null
+  # PO Token provider 选择：bgutil（默认）或 wpc
+  #   bgutil: 使用 Docker bgutil server（需运行 Docker 容器）
+  #   wpc:    使用真实浏览器生成 token（需 portable Chromium，解决 html5_generate_content_po_token 实验 403）
+  pot_provider: "wpc"
+  wpc_browser_path: "C:/Users/dli/Downloads/chrome-win/chrome-win/chrome.exe"
 
 # Whisper转录配置
 transcriber:

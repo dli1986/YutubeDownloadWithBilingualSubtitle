@@ -212,3 +212,133 @@ YouTube 仍可能通过 JS challenge（n challenge）
 'remote_components': ['ejs:github']
 https://github.com/yt-dlp/yt-dlp/wiki/EJS
 ```
+
+---
+
+## 六、问题三：html5_generate_content_po_token 实验导致 403（2026-07-31）
+
+### 6.1 现象
+
+- 昨天正常，今天起部分视频全部 403
+- 字幕下载成功（200 OK），视频流 403
+- verbose 日志出现：
+
+```text
+[debug] [youtube] VIDEO_ID: Detected experiment to bind GVS PO Token to video ID for mweb client
+```
+
+- Rick Astley 等视频不受影响，仍可正常下载
+
+---
+
+### 6.2 根因
+
+YouTube 在账号维度渐进式推送了 `html5_generate_content_po_token` 实验，要求 GVS PO Token 必须绑定到具体 **video ID**（而非 visitor_data）。
+
+bgutil Docker server 虽然能正确生成 video_id-bound token，但生成的 BotGuard 指纹/attestation 无法通过 YouTube CDN 的严格验证，导致 403。
+
+实验官方说明：
+
+> https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide  
+> "YouTube now binds PO Tokens to the video ID, so a new token needs to be generated for each video."
+
+---
+
+### 6.3 调试过程关键发现
+
+1. **bgutil 链路本身完全正常**：Docker DEBUG 日志可见 `Generated IntegrityToken`、`Generating POT for VIDEO_ID`，token 正确生成
+2. **yt-dlp 有一个 bug**：mweb 的 `PLAYER_PO_TOKEN_POLICY = PlayerPoTokenPolicy(required=False)`，导致 `_fetch_po_token` 在 `auto` 策略下直接返回 None，InnerTube API 调用不携带 PLAYER token，spc 与 pot 不兼容
+3. **修复 yt-dlp bug 后（`_video.py` 第 2840 行）** spc 正确变化，但 403 依然存在，说明问题在 bgutil 的 token 质量
+
+---
+
+### 6.4 解决方案：WPC Provider
+
+使用 `yt-dlp-getpot-wpc`，在**真实浏览器**（Chromium）中通过 YouTube 的 WebPoClient 生成 token，完全通过 CDN 验证。
+
+**GitHub**: https://github.com/coletdjnz/yt-dlp-getpot-wpc  
+**yt-dlp 官方 Guide 推荐为 bgutil 失败时的 fallback**
+
+#### 安装
+
+```bash
+pip install -U yt-dlp-getpot-wpc
+```
+
+#### 前置条件
+
+- **不能使用公司 MDM 管控的 Chrome**（DevTools Protocol 可能被禁用）
+- 使用 portable Chromium（下载地址：https://download-chromium.appspot.com/?platform=Win_x64）
+- nodriver 版本需兼容 WPC（若出现 `'NoneType' object has no attribute 'send'`，降级 nodriver）：
+
+```bash
+pip install "nodriver<0.50"
+```
+
+#### 配置
+
+```python
+ydl_opts = {
+    'extractor_args': {
+        'youtube': {
+            'player_client': ['mweb']
+        },
+        'youtubepot-wpc': {
+            'browser_path': [r'C:\path\to\chromium\chrome.exe']
+        },
+    },
+    'js_runtimes': {'node': {}},
+    'remote_components': ['ejs:github'],
+}
+```
+
+或在 `config.yaml` 中配置：
+
+```yaml
+downloader:
+  wpc_browser_path: "C:/Users/dli/Downloads/chrome-win/chrome-win/chrome.exe"
+```
+
+#### 注意事项
+
+- WPC 运行期间 Chromium 窗口保持打开，**不要手动关闭**
+- 首次启动时 Google 会弹出 cookie consent，需手动点击 "Accept all"
+- WPC 使用 guest session（无需 YouTube 登录），token 效果与登录账号相同
+- **yt-dlp 插件优先级限制**：bgutil 作为已注册插件，在 yt-dlp 内部的 PO Token provider 列表中优先级高于 WPC。即使业务代码选择了 WPC 路径，若不主动处理，bgutil 仍会抢先生成 token（但其 token 无法通过 CDN 验证）。因此 `_apply_wpc()` 内部必须将 bgutil 重定向到不存在的端口（`127.0.0.1:9`，OS 立即拒绝连接），使 yt-dlp 的 provider 框架自动 fallback 到 WPC。这是 yt-dlp 插件机制的技术约束，不是业务逻辑的耦合。
+- config.yaml 中通过 `pot_provider: "wpc"` 或 `"bgutil"` 切换，两套路径在业务代码层面完全独立
+
+#### 验证
+
+```bash
+yt-dlp -v YOUTUBE_URL
+# 预期输出包含：
+# [debug] [youtube] [pot] PO Token Providers: ..., wpc-1.x.y (external)
+# [youtube] [pot:wpc] Minting player PO Token for mweb using WebPoClient in browser
+```
+
+---
+
+### 6.5 更新后的架构
+
+```
+yt-dlp
+  ↑ provider（优先 bgutil，fallback WPC）
+bgutil Python 包 (pip install)   /   yt-dlp-getpot-wpc (pip install)
+  ↑ HTTP                              ↑ nodriver
+Docker PO Server (4416)           Portable Chromium
+```
+
+---
+
+### 6.6 更新后的最终结论
+
+| 层级 | 作用 | 必需 |
+|----|----|----|
+| Firefox 专用 profile | 登录态（cookies） | ✅ |
+| cookiesfrombrowser | 会话输入 | ✅ |
+| bgutil Python 插件 | provider（首选） | ✅ |
+| Docker PO server | Token 计算（首选） | ✅ |
+| yt-dlp-getpot-wpc | provider（fallback） | ✅（当实验激活时） |
+| Portable Chromium | Token 计算（fallback） | ✅（当实验激活时） |
+| extractor_args | 启用机制 | ✅ |
+| js_runtimes + remote_components | EJS n-challenge 解决 | ✅ |
