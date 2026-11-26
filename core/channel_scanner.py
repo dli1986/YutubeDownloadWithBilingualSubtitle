@@ -206,6 +206,59 @@ def _pop_from_backfill_queue(queue_file: str, cache_manager,
     return picked
 
 
+def channel_safe_id(channel_id: str) -> str:
+    """频道 id/@handle 转换为文件名安全形式，与 archive/backfill_queue 文件名约定保持一致。"""
+    return channel_id.lstrip('@').replace('/', '_')
+
+
+def archive_path_for_channel(cache_dir: str, channel_id: str) -> str:
+    """返回频道对应的 archive 文件路径（约定：channel_<safe_id>.archive）。"""
+    return os.path.join(cache_dir, f"channel_{channel_safe_id(channel_id)}.archive")
+
+
+def backfill_queue_path_for_channel(cache_dir: str, channel_id: str) -> str:
+    """返回频道对应的 backfill_queue 文件路径（约定：channel_<safe_id>.backfill_queue）。"""
+    return os.path.join(cache_dir, f"channel_{channel_safe_id(channel_id)}.backfill_queue")
+
+
+def remove_from_archive(archive_file: str, video_id: str) -> bool:
+    """
+    从 archive 中移除指定 video_id，使其能被下次常规扫描重新发现。
+    用于视频处理失败后的自动清理，避免永久卡死、需要人工介入。
+    """
+    if not os.path.exists(archive_file):
+        return False
+    with open(archive_file, encoding='utf-8') as f:
+        lines = [l.rstrip('\n') for l in f if l.strip()]
+    target = f"youtube {video_id}"
+    remaining = [l for l in lines if l.strip() != target]
+    if len(remaining) == len(lines):
+        return False
+    with open(archive_file, 'w', encoding='utf-8') as f:
+        for l in remaining:
+            f.write(l + '\n')
+    return True
+
+
+def requeue_backfill_entry(queue_file: str, video_id: str) -> bool:
+    """
+    将失败的视频重新插回 backfill 队列最前面一行，使其能在下次运行时被重新弹出处理。
+    backfill 队列"弹出即消费、不写回"，失败后必须手动/自动插回，否则会永久丢失。
+    """
+    if not os.path.exists(queue_file):
+        return False
+    with open(queue_file, encoding='utf-8') as f:
+        lines = [l.rstrip('\n') for l in f if l.strip()]
+    target = f"youtube {video_id}"
+    if target in lines:
+        return True   # 已经在队列中，无需重复插入
+    with open(queue_file, 'w', encoding='utf-8') as f:
+        f.write(target + '\n')
+        for l in lines:
+            f.write(l + '\n')
+    return True
+
+
 def _channel_url(channel_id: str) -> str:
     """将 channel_id 或 @handle 转为视频列表 URL。"""
     if channel_id.startswith('@'):

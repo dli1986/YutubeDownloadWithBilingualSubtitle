@@ -51,9 +51,10 @@ class CacheManager:
         return video_id
     
     def is_processed(self, url: str) -> bool:
-        """检查视频是否已处理"""
+        """检查视频是否已处理（失败记录不算已处理，允许下次重试）"""
         video_id = self.get_video_id(url)
-        return video_id in self.cache
+        entry = self.cache.get(video_id)
+        return entry is not None and entry.get("status") != "failed"
     
     def mark_processed(self, url: str, metadata: Optional[Dict] = None):
         """标记视频为已处理"""

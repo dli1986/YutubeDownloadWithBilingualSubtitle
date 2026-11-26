@@ -16,7 +16,13 @@ from core.transcriber import WhisperTranscriber
 from core.translator import LLMTranslator
 from core.subtitle_merger import SubtitleMerger
 from core.video_processor import VideoProcessor
-from core.channel_scanner import scan_channels
+from core.channel_scanner import (
+    scan_channels,
+    archive_path_for_channel,
+    backfill_queue_path_for_channel,
+    remove_from_archive,
+    requeue_backfill_entry,
+)
 from core.media_cleanup import cleanup_old_media
 from uploader.bilibili_uploader import BilibiliUploader
 
@@ -199,7 +205,31 @@ class SubtitleGenerator:
         except Exception as e:
             logger.error(f"处理视频失败: {e}", exc_info=True)
             self.cache_manager.mark_failed(url, str(e))
+            self._cleanup_on_failure(video_entry, self.cache_manager.get_video_id(url))
             return False
+
+    def _cleanup_on_failure(self, video_entry: Dict, video_id: str):
+        """
+        处理失败后自动清理 archive/backfill_queue，确保该视频能在下次扫描/运行时被重新发现，
+        不需要再手动排查 cache 的好几处位置。
+        仅对来自 channels.yaml 扫描的视频生效（携带 channel_id）；videos.txt 来源的视频
+        没有 archive/backfill_queue 需要清理，is_processed() 已能保证失败后自动重试。
+        """
+        channel_id = video_entry.get('channel_id')
+        if not channel_id:
+            return
+
+        cache_dir = self.config['cache']['cache_dir']
+        note = video_entry.get('note', '')
+
+        if note.startswith('backfill:'):
+            queue_file = backfill_queue_path_for_channel(cache_dir, channel_id)
+            if requeue_backfill_entry(queue_file, video_id):
+                logger.info(f"失败视频已重新插回 backfill 队列，下次运行会重试: {video_id}")
+        else:
+            archive_file = archive_path_for_channel(cache_dir, channel_id)
+            if remove_from_archive(archive_file, video_id):
+                logger.info(f"失败视频已从 archive 移除，下次扫描会重新发现: {video_id}")
 
     def embed_only(self, video_id: str) -> bool:
         """

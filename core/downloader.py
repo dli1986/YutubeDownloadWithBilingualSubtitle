@@ -85,6 +85,7 @@ class VideoDownloader:
             'no_warnings': True,
             'extract_flat': False,
             # mweb: 无需 PO Token，无 SABR，支持 1080p；web 作为 fallback
+            # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
             # bgutil 插件装好后自动提供 PO Token，无需额外配置（默认连 127.0.0.1:4416）
             'extractor_args': {
                 'youtube': {
@@ -145,6 +146,7 @@ class VideoDownloader:
             'quiet': False,
             'no_warnings': False,
             # mweb: 无需 PO Token，无 SABR，支持 1080p；web 作为 fallback
+            # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
             'extractor_args': {
                 'youtube': {
                     'player_client': ['mweb', 'web'],
@@ -215,6 +217,7 @@ class VideoDownloader:
                 'outtmpl': os.path.join(output_dir, '%(id)s.%(ext)s'),
                 'quiet': False,
                 # mweb: 无需 PO Token，无 SABR；web 作为 fallback
+                # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
                 'extractor_args': {
                     'youtube': {
                         'player_client': ['mweb', 'web'],
@@ -315,6 +318,7 @@ class VideoDownloader:
             # json3 提供逐字时间戳，可重建无重叠句子段；srv3/vtt 作为降级备选
             'subtitlesformat': 'json3/srv3/vtt',
             # mweb: 无需 PO Token，无 SABR，支持 1080p；web 作为 fallback
+            # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
             'extractor_args': {
                 'youtube': {
                     'player_client': ['mweb', 'web'],
@@ -326,10 +330,14 @@ class VideoDownloader:
             # 从 GitHub 自动下载 EJS challenge solver 脚本（首次运行时下载并缓存）
             'remote_components': ['ejs:github'],
             'noplaylist': True,           # 忽略 URL 中的 &list= 参数，只下载单个视频
-            'retries': 10,
-            'fragment_retries': 10,
+            # Python API 不会像 CLI 那样自动把 'infinite' 转成 float('inf')，必须直接传数值
+            'retries': float('inf'),
+            'fragment_retries': float('inf'),
             'file_access_retries': 5,
-            'socket_timeout': 30,
+            'socket_timeout': 60,
+            # 分块下载（字节范围请求）：网络被限速/间歇性掉线时，失败只丢当前分块而非整个文件，
+            # 也让"断点续传"真正生效（观察到不分块时经常 "Unable to resume" 从头计进度）
+            'http_chunk_size': 5 * 1024 * 1024,  # 5MB/块
             'quiet': False,
             'no_warnings': False,
             'http_headers': {
