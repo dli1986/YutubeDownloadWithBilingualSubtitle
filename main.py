@@ -591,7 +591,18 @@ class SubtitleGenerator:
                 continue
             
             # 处理视频
-            if self.process_video(video_entry):
+            try:
+                video_ok = self.process_video(video_entry)
+            except (KeyboardInterrupt, SystemExit):
+                # combined 只是本次运行的内存队列：scan_channels() 在扫描阶段就已把发现的
+                # video_id 写入 archive/弹出 backfill_queue，中断后若不释放，下次扫描会
+                # 误以为这些视频"已见过"而永远不再入队——此处把当前+剩余未处理的全部释放回去。
+                logger.warning(f"用户中断，释放当前及剩余 {len(combined) - i + 1} 个未处理视频，避免下次扫描丢失...")
+                for pending_entry in combined[i - 1:]:
+                    pending_id = self.cache_manager.get_video_id(pending_entry['url'])
+                    self._cleanup_on_failure(pending_entry, pending_id)
+                raise
+            if video_ok:
                 success_count += 1
             else:
                 fail_count += 1
