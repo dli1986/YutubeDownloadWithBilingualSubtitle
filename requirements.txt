@@ -1,5 +1,5 @@
 # Core dependencies
-yt-dlp>=2024.0.0
+yt-dlp[default]>=2026.12.12
 openai-whisper>=20231117
 pysrt>=1.1.2
 

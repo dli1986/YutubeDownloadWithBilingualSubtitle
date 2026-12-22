@@ -84,14 +84,6 @@ class VideoDownloader:
             'quiet': True,
             'no_warnings': True,
             'extract_flat': False,
-            # mweb: 无需 PO Token，无 SABR，支持 1080p；web 作为 fallback
-            # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
-            # bgutil 插件装好后自动提供 PO Token，无需额外配置（默认连 127.0.0.1:4416）
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['mweb', 'web'],
-                }
-            },
         }
         
         if self.config.get('proxy'):
@@ -145,13 +137,6 @@ class VideoDownloader:
             'outtmpl': output_path,
             'quiet': False,
             'no_warnings': False,
-            # mweb: 无需 PO Token，无 SABR，支持 1080p；web 作为 fallback
-            # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['mweb', 'web'],
-                }
-            },
             # 合并视频和音频
             'merge_output_format': 'mp4',  # 最终输出为mp4
             # 重试选项（增强以应对403错误）
@@ -216,13 +201,6 @@ class VideoDownloader:
                 'subtitlesformat': 'json3/srv3/vtt',
                 'outtmpl': os.path.join(output_dir, '%(id)s.%(ext)s'),
                 'quiet': False,
-                # mweb: 无需 PO Token，无 SABR；web 作为 fallback
-                # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
-                'extractor_args': {
-                    'youtube': {
-                        'player_client': ['mweb', 'web'],
-                    }
-                },
             }
             
             if self.config.get('proxy'):
@@ -317,13 +295,7 @@ class VideoDownloader:
             'subtitleslangs': ['en'],
             # json3 提供逐字时间戳，可重建无重叠句子段；srv3/vtt 作为降级备选
             'subtitlesformat': 'json3/srv3/vtt',
-            # mweb: 无需 PO Token，无 SABR，支持 1080p；web 作为 fallback
-            # 实测 tv 会因 cookies/session context 不匹配触发 "The page needs to be reloaded" 硬错误，已移除
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['mweb', 'web'],
-                }
-            },
+            # 不指定 player_client：mweb/web 已被强制 SABR，交给 yt-dlp 默认客户端（登录态为 tv_downgraded，无需 PO Token）
             # 启用 Node.js 运行时以解决 n-challenge（EJS）
             # Python API 格式：{runtime: {config}}，空字典表示使用默认配置
             'js_runtimes': {'node': {}},
