@@ -77,6 +77,17 @@ class CacheManager:
         }
         self._save_cache()
 
+    def mark_unavailable(self, url: str, reason: str):
+        """标记为永久不可下载（如会员专属）：is_processed 视为已处理，不再重试"""
+        video_id = self.get_video_id(url)
+        self.cache[video_id] = {
+            "url": url,
+            "failed_at": datetime.now().isoformat(),
+            "error": reason,
+            "status": "unavailable"
+        }
+        self._save_cache()
+
     def mark_uploaded(self, url: str, bvid: str):
         """标记视频已上传到B站"""
         video_id = self.get_video_id(url)
@@ -120,9 +131,8 @@ class CacheManager:
     def get_statistics(self) -> Dict:
         """获取缓存统计信息"""
         total = len(self.cache)
-        successful = sum(1 for entry in self.cache.values() 
-                        if entry.get("status") != "failed")
-        failed = total - successful
+        successful = sum(1 for entry in self.cache.values() if not entry.get("status"))
+        failed = sum(1 for entry in self.cache.values() if entry.get("status") == "failed")
         
         return {
             "total": total,

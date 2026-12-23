@@ -11,7 +11,7 @@ from typing import Dict, List
 
 from core.utils import load_config, setup_logging, load_video_urls, sanitize_filename, get_output_path
 from core.cache_manager import CacheManager
-from core.downloader import VideoDownloader
+from core.downloader import VideoDownloader, MembersOnlyError
 from core.transcriber import WhisperTranscriber
 from core.translator import LLMTranslator
 from core.subtitle_merger import SubtitleMerger
@@ -202,6 +202,11 @@ class SubtitleGenerator:
             
             return True
             
+        except MembersOnlyError:
+            # 不走 _cleanup_on_failure：留在 archive、不插回 backfill，否则每次运行都会重新失败一遍
+            logger.warning(f"会员专属视频，非会员无法下载，标记为不可用、不再重试: {url}")
+            self.cache_manager.mark_unavailable(url, "members-only")
+            return False
         except Exception as e:
             logger.error(f"处理视频失败: {e}", exc_info=True)
             self.cache_manager.mark_failed(url, str(e))

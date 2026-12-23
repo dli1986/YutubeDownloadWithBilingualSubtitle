@@ -339,6 +339,7 @@ def scan_channels(config: dict, channels_file: str = './channels.yaml',
 
                 entries    = info.get('entries') or []
                 found_ids  = []
+                members_only = 0
 
                 for entry in entries:
                     if not entry:
@@ -349,6 +350,10 @@ def scan_channels(config: dict, channels_file: str = './channels.yaml',
                     duration = entry.get('duration') or 0
                     # flat-playlist 下私有/直播视频 duration 可能为 None，跳过
                     if duration and duration < min_secs:
+                        continue
+                    # 会员专属：不入队也不写 archive，每次扫描重新判断，转公开（会员抢先看）后自然入队
+                    if entry.get('availability') == 'subscriber_only':
+                        members_only += 1
                         continue
                     vid_url = f"https://www.youtube.com/watch?v={vid_id}"
                     new_entries.append({
@@ -364,7 +369,8 @@ def scan_channels(config: dict, channels_file: str = './channels.yaml',
                 if found_ids:
                     _append_to_archive(archive_file, found_ids)
 
-                logger.info(f"  → {ch_id}: 新增 {len(found_ids)} 个视频入队")
+                skipped_note = f"（跳过 {members_only} 个会员专属）" if members_only else ""
+                logger.info(f"  → {ch_id}: 新增 {len(found_ids)} 个视频入队{skipped_note}")
 
             except (KeyboardInterrupt, SystemExit):
                 raise

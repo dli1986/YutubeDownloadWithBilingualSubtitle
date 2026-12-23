@@ -15,6 +15,10 @@ import yt_dlp
 logger = logging.getLogger(__name__)
 
 
+class MembersOnlyError(Exception):
+    """会员专属视频：非会员无法下载，重试没有意义。"""
+
+
 class VideoDownloader:
     """YouTube视频下载器"""
     
@@ -25,6 +29,7 @@ class VideoDownloader:
         self.min_delay = self.config.get('min_delay', 30)   # 随机延迟下限（秒）
         self.max_delay = self.config.get('max_delay', 90)   # 随机延迟上限（秒）
         self.max_retries = self.config.get('max_retries', 3)
+        self.http_retries = self.config.get('http_retries', 10)  # 单次尝试内 yt-dlp 的 HTTP/分片重试次数
         self.retry_delay = 30  # 失败重试延迟（秒）
         self.last_download_time = 0
         
@@ -302,9 +307,9 @@ class VideoDownloader:
             # 从 GitHub 自动下载 EJS challenge solver 脚本（首次运行时下载并缓存）
             'remote_components': ['ejs:github'],
             'noplaylist': True,           # 忽略 URL 中的 &list= 参数，只下载单个视频
-            # Python API 不会像 CLI 那样自动把 'infinite' 转成 float('inf')，必须直接传数值
-            'retries': float('inf'),
-            'fragment_retries': float('inf'),
+            # 有限重试：网络持续卡住时让本视频失败，由 main 放回队列下次再试
+            'retries': self.http_retries,
+            'fragment_retries': self.http_retries,
             'file_access_retries': 5,
             'socket_timeout': 60,
             # 分块下载（字节范围请求）：网络被限速/间歇性掉线时，失败只丢当前分块而非整个文件，
@@ -379,6 +384,8 @@ class VideoDownloader:
 
             except Exception as e:
                 logger.error(f"下载失败 (尝试 {attempt + 1}): {str(e)}")
+                if 'members-only content' in str(e):
+                    raise MembersOnlyError(str(e)) from e
                 if attempt < self.max_retries - 1:
                     wait_time = self.retry_delay * (2 ** attempt)
                     logger.info(f"等待 {wait_time}s 后重试...")
