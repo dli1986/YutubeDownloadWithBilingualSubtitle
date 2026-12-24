@@ -52,48 +52,31 @@ transcriber:
 
 # LLM翻译配置
 translator:
-  # 默认提供商（ollama/openai/claude/github_copilot）
+  # 默认提供商（ollama/github_copilot）
   default_provider: "github_copilot"
   
-  # 批量翻译条数（建议5条）
-  # 滚动字幕（每条内容与相邻条重叠）时，过大的batch会导致LLM跳过重复项
-  # 5条是兼顾速度与翻译完整性的最佳平衡点
-  batch_size: 5
+  # 每次 LLM 调用翻译的字幕条数：强模型下 40 条一批既省调用次数，前后文也更连贯
+  # （旧的 5 条是给本地 8B 模型 + 滚动字幕定的，现在都走 json3，不再需要）
+  batch_size: 40
 
   # 工业级字幕分割配置（Caption Segmentation + Display Rules）
   # 参考 Netflix 副标题制作规范：语义完整分句 + 展示规则验证
   caption_segmentation:
-    enabled: true            # true = LLM语义分割（实验性）；false = 停顿+标点规则分句（推荐）
+    enabled: true            # true = 规则打分 + LLM 软投票（推荐）；false = 旧的停顿+标点分句
     max_chars_per_line: 70    # 每行最大字符数（1080p宽屏约70，Netflix竖屏标准42）
     max_lines: 1              # 单行输出，由libass在渲染时按视频宽度自动换行
     max_cps: 20               # 最大阅读速率（字符/秒）
     min_dur_ms: 833           # 最短显示时长（约20帧）
     max_dur_ms: 7000          # 最长显示时长（ms）
-    batch_words: 150          # 每批送入LLM的词数（建议100-150，过大影响分割质量）
 
   # Ollama配置
   ollama:
     host: "http://localhost:11434"
     model: "llama3.1:8b"
-    temperature: 0.3             # caption segmentation 用（低温保证结构化输出稳定）
+    temperature: 0.3             # 断点投票用（低温，输出格式更稳定）
     translation_temperature: 0.6 # 翻译用（适度创意，中文更自然）
-  
-  # OpenAI配置
-  openai:
-    api_key: ""  # 从环境变量OPENAI_API_KEY读取
-    model: "gpt-4"
-    temperature: 0.3
-    translation_temperature: 0.6
-  
-  # Claude配置
-  claude:
-    api_key: ""  # 从环境变量ANTHROPIC_API_KEY读取
-    model: "claude-3-sonnet-20240229"
-    temperature: 0.3
-    translation_temperature: 0.6
 
-  # GitHub Copilot配置（需要公司/个人 Copilot 订阅）
-  # 启用方式：设置环境变量 COPILOT_ENABLED=true 或将 enabled 改为 true
+  # GitHub Copilot配置（default_provider 为 github_copilot 时使用，需要 Copilot 订阅）
   # 认证方式（优先级从高到低）：
   #   1. COPILOT_GITHUB_TOKEN 环境变量（推荐: gh auth token 获取）
   #   2. GH_TOKEN / GITHUB_TOKEN 环境变量
@@ -101,10 +84,7 @@ translator:
   #   4. gh CLI 已登录凭证（运行过 gh auth login）
   # 首次使用前运行：pip install github-copilot-sdk && python -m copilot download-runtime
   github_copilot:
-    enabled: false
-    model: "claude-sonnet-4.6"   # 可选: claude-sonnet-5, claude-sonnet-4.6, gpt-5.4, gpt-5.5 等
-    temperature: 0.3
-    translation_temperature: 0.6
+    model: "claude-sonnet-5"   # 可选: claude-sonnet-5, claude-sonnet-4.6, gpt-5.4, gpt-5.5 等（SDK 不支持 temperature）
 
 # 视频类型配置
 # ──────────────────────────────────────────────────────────────

@@ -174,7 +174,6 @@ def main():
     else:
         new_content = (
             "# GitHub Copilot\n"
-            "COPILOT_ENABLED=true\n"
             f"COPILOT_GITHUB_TOKEN={token}\n"
         )
 

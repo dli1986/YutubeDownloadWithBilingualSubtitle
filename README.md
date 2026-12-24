@@ -26,8 +26,8 @@
    - 自动重试和错误恢复
 
 2. **高质量字幕生成**
-   - 使用OpenAI Whisper进行音频转录
-   - 支持多种LLM提供商（Ollama、OpenAI、Claude）
+   - 优先使用 YouTube 字幕（json3 词级时间轴）断句，没有字幕时用 Whisper 转录
+   - LLM 翻译：默认 GitHub Copilot，可选本地 Ollama
    - 根据视频类型智能调整翻译风格
    - 精确的时间轴对齐
 
@@ -63,28 +63,27 @@
 
 ### 核心技术
 
-- **Python 3.8+**：主要开发语言
-- **yt-dlp**：YouTube视频下载
-- **OpenAI Whisper**：语音识别和转录
-- **Ollama/OpenAI/Claude**：大语言模型翻译
+- **Python 3.10+**：主要开发语言
+- **yt-dlp**：YouTube视频下载（需要 Node.js 处理 YouTube 的 JS 校验）
+- **spaCy**：英文断句打分
+- **OpenAI Whisper**：无字幕时的语音识别
+- **GitHub Copilot SDK / Ollama**：大语言模型翻译
 - **FFmpeg**：视频处理和字幕嵌入
 - **pysrt**：字幕文件处理
 
 ### 依赖库
 
 ```
-yt-dlp>=2024.0.0          # YouTube下载
-whisper>=1.0.0            # 语音识别
-openai-whisper>=20231117  # Whisper模型
-pysrt>=1.1.2              # 字幕处理
-ffmpeg-python>=0.2.0      # 视频处理
-ollama>=0.1.0             # 本地LLM
-openai>=1.0.0             # OpenAI API
-anthropic>=0.18.0         # Claude API
-bilibili-api-python       # B站上传
-pyyaml>=6.0               # 配置文件
-python-dotenv>=1.0.0      # 环境变量
-tqdm>=4.65.0              # 进度条
+yt-dlp[default]>=2026.12.12  # YouTube下载
+openai-whisper>=20231117     # 语音识别（无字幕时）
+pysrt>=1.1.2                 # 字幕处理
+spacy>=3.7                   # 英文断句（另需 en_core_web_sm 模型）
+github-copilot-sdk>=1.0.0    # GitHub Copilot（默认 LLM）
+ollama>=0.1.0                # 本地 LLM（可选）
+bilibili-api-python          # B站上传
+pyyaml>=6.0                  # 配置文件
+python-dotenv>=1.0.0         # 环境变量
+tqdm>=4.65.0                 # 进度条
 ```
 
 ## 🔄 完整处理链路
@@ -102,7 +101,7 @@ channels.yaml
 [main.py] process_video()
     1. 下载视频+字幕（yt-dlp）
     2. 字幕处理（json3→SRT，SemanticBreakScorer 语义分句）
-    3. LLM翻译（Ollama / OpenAI / Claude）
+    3. LLM翻译（GitHub Copilot / Ollama）
     4. 合并双语字幕
     5. ffmpeg 硬字幕嵌入 → output/tech/xxx.bilingual.mp4
     6. cache_manager.mark_processed()
@@ -176,7 +175,7 @@ channels.yaml
 │Downloader│  │Transcriber  │  │Translator│ │Merger   │  │Processor│
 └─┬──────┘  └─────┬───────┘  └──┬─────┘  └────┬────┘  └──┬──────┘
   │ yt-dlp        │ Whisper/    │ Ollama/      │ pysrt    │ ffmpeg
-  │               │ SemanticBreak│ OpenAI/Claude│          │
+  │               │ SemanticBreak│ Copilot      │          │
   └───────────────┴─────────────┴──────────────┴──────────┘
                                     │
                           ┌─────────▼─────────┐
@@ -199,21 +198,19 @@ channels.yaml
    - 实现延迟机制避免SABR限制
    - 支持代理和认证
 
-2. **transcriber.py** - Whisper转录模块
-   - 加载和管理Whisper模型
-   - 音频转文字转录
-   - VTT/SRT格式转换
+2. **transcriber.py** - 断句与转录模块
+   - json3 词级时间轴 → 断句（spaCy 打分 + 展示规则）→ SRT
+   - 没有字幕时用 Whisper 转录
 
 3. **translator.py** - LLM翻译模块
-   - 多LLM提供商支持
+   - GitHub Copilot（默认）/ Ollama
    - 视频类型识别和风格调整
-   - 批量翻译优化
+   - 40 条一批翻译（`batch_size`）；断点软投票 50 个候选一批
    - **标题翻译**：`translate_title()` 专用方法，低温度（0.1）确保稳定，保留专有名词
 
 4. **subtitle_merger.py** - 字幕合并模块
-   - 时间轴对齐算法
+   - 中英字幕按序号配对（中文逐条翻译自英文，时间轴相同）
    - 双语字幕生成
-   - 字幕清理和优化
 
 5. **video_processor.py** - 视频处理模块
    - FFmpeg封装
@@ -247,7 +244,8 @@ channels.yaml
 
 ### 1. 环境要求
 
-- Python 3.8 或更高版本
+- Python 3.10 或更高版本
+- Node.js（yt-dlp 处理 YouTube 的 JS 校验时必需）
 - FFmpeg（用于视频处理）
 - 至少4GB RAM（运行Whisper medium模型）
 - GPU可选（加速Whisper转录）
@@ -279,11 +277,12 @@ brew install ffmpeg
 ```bash
 cd Subtitle
 pip install -r requirements.txt
+python -m spacy download en_core_web_sm
 ```
 
-### 4. 启动 bgutil PO Token 服务（必需）
+### 4. 启动 bgutil PO Token 服务（可选）
 
-YouTube 当前所有客户端均需要 GVS PO Token 才能正常下载。本项目通过 [bgutil-ytdlp-pot-provider](https://github.com/coletdjnz/yt-dlp-youtube-oauth2) 插件和 Docker 服务自动获取 Token。
+yt-dlp 2026.12.12 起，装好 Node.js 并使用登录 cookies 时一般不需要 PO Token；下载报 403 或 "Requested format is not available" 时再配置。本项目通过 [bgutil-ytdlp-pot-provider](https://github.com/coletdjnz/yt-dlp-youtube-oauth2) 插件和 Docker 服务自动获取 Token。
 
 **步骤一：在 WSL 或 Linux 中启动 Docker 服务**
 
@@ -311,21 +310,23 @@ yt-dlp --version   # 运行时日志应显示 bgutil:http-x.x.x (external)
 
 > **注意**：每次重启机器后需确认 Docker 服务正在运行（`docker ps`），否则下载时会因无法获取 PO Token 而失败。
 
-### 5. 安装Ollama（可选，用于本地LLM）
+### 5. 配置 GitHub Copilot（默认 LLM）
 
-访问 [Ollama官网](https://ollama.com/) 下载并安装，然后下载模型：
+需要 GitHub Copilot 订阅。首次使用：
 
 ```bash
-ollama pull qwen2.5:7b
+python -m copilot download-runtime   # 下载 Copilot CLI
+gh auth login                        # 或运行 scripts/update_copilot_token.py 把 token 写入 .env
 ```
 
-### 5. 配置API密钥（可选）
+认证优先级：`COPILOT_GITHUB_TOKEN` > `GH_TOKEN` / `GITHUB_TOKEN`（可写在 `.env`）> copilot / gh CLI 已登录的凭证。
 
-如果使用OpenAI或Claude，创建`.env`文件：
+### 6. 安装Ollama（可选，替代 Copilot 的本地LLM）
+
+访问 [Ollama官网](https://ollama.com/) 下载并安装，下载模型后把 `translator.default_provider` 改为 `ollama`：
 
 ```bash
-OPENAI_API_KEY=your_openai_api_key
-ANTHROPIC_API_KEY=your_claude_api_key
+ollama pull llama3.1:8b
 ```
 
 ## ⚙️ 配置说明
@@ -357,20 +358,19 @@ transcriber:
 
 ```yaml
 translator:
-  default_provider: "ollama"  # 默认提供商：ollama/openai/claude
-  
+  default_provider: "github_copilot"  # github_copilot / ollama
+  batch_size: 40                       # 每次 LLM 调用翻译的字幕条数
+
+  caption_segmentation:
+    enabled: true                      # 规则打分 + LLM 软投票；false = 旧的停顿+标点分句
+    max_chars_per_line: 70
+
+  github_copilot:
+    model: "claude-sonnet-5"
+
   ollama:
     host: "http://localhost:11434"
-    model: "qwen2.5:7b"
-    temperature: 0.3
-  
-  openai:
-    model: "gpt-4"
-    temperature: 0.3
-  
-  claude:
-    model: "claude-3-sonnet-20240229"
-    temperature: 0.3
+    model: "llama3.1:8b"
 ```
 
 ### B站上传配置（bili_upload.yaml）
@@ -862,9 +862,8 @@ translated_combined = self.translate_text(combined_text, video_type)
 
 **A:**
 - 调整 `translation_style` 描述
-- 尝试不同的LLM提供商
-- 降低 `temperature` 参数获得更稳定输出
-- 增加批量翻译的batch_size保持上下文
+- 换用更强的模型（`github_copilot.model`）
+- 使用 Ollama 时可降低 `temperature`（Copilot SDK 不支持该参数）
 
 ### Q4: FFmpeg命令失败？
 

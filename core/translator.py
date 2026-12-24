@@ -267,13 +267,13 @@ Translation:"""
         Hard blocks (deterministic score == 0.0) are never sent here.
         Called only for ambiguous boundaries (score ∈ [0.30, 0.65]).
 
-        Batched in groups of 200 (one or two calls per video).
+        Batched in groups of 50: latency grows super-linearly (measured 50 → 6 s, 200 → 144 s).
         """
         if not candidates or not words:
             return {}
 
         WINDOW = 6   # words of context each side of boundary
-        BATCH  = 200
+        BATCH  = 50
 
         all_votes: dict = {}
 

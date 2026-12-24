@@ -29,10 +29,10 @@ Quick setup
   gh auth login                        # reuse existing GitHub CLI token
   # OR add to .env:
   COPILOT_GITHUB_TOKEN=<your_token>    # explicit token (from `gh auth token`)
-  COPILOT_ENABLED=true
 """
 
 import asyncio
+import contextlib
 import logging
 import os
 import threading
@@ -54,9 +54,7 @@ class GithubCopilotProvider:
     """
 
     def __init__(self, config: dict):
-        self.model: str = config.get('model', 'claude-sonnet-4-5')
-        self.temperature: float = config.get('temperature', 0.3)
-        self.translation_temperature: float = config.get('translation_temperature', 0.6)
+        self.model: str = config.get('model', 'claude-sonnet-5')
 
         # Token resolution: prefer explicit Copilot token, fall back to GH_TOKEN
         self._token: Optional[str] = (
@@ -141,12 +139,14 @@ class GithubCopilotProvider:
         if not self._ready or not self._loop:
             return None
         future = asyncio.run_coroutine_threadsafe(
-            self._async_call(prompt), self._loop
+            self._async_call(prompt, timeout), self._loop
         )
         try:
-            return future.result(timeout=timeout)
+            # Extra margin covers session create/abort/delete around the model wait
+            return future.result(timeout=timeout + 30)
         except Exception as exc:
-            logger.error(f"GitHub Copilot 调用失败: {exc}")
+            future.cancel()
+            logger.error(f"GitHub Copilot 调用失败: {str(exc) or type(exc).__name__}")
             return None
 
     # ── Internal async helpers ─────────────────────────────────────────────────
@@ -165,7 +165,7 @@ class GithubCopilotProvider:
         self._client = CopilotClient(**kwargs)
         await self._client.start()
 
-    async def _async_call(self, prompt: str) -> Optional[str]:
+    async def _async_call(self, prompt: str, timeout: float) -> Optional[str]:
         from copilot.session_events import AssistantMessageData, SessionIdleData
         from copilot.session import PermissionHandler
 
@@ -195,7 +195,13 @@ class GithubCopilotProvider:
 
             session.on(on_event)
             await session.send(prompt)
-            await done.wait()
+            try:
+                await asyncio.wait_for(done.wait(), timeout)
+            except TimeoutError:
+                # Otherwise the model keeps generating server-side for nobody
+                with contextlib.suppress(Exception):
+                    await session.abort()
+                raise TimeoutError(f"超时（>{timeout}s），已中止该请求") from None
         finally:
             await self._client.delete_session(session_id)
 

@@ -400,8 +400,9 @@ class SubtitleGenerator:
                                  video_type: str = 'general') -> bool:
         """
         json3 → SRT 入口。
-          - caption_segmentation.enabled=false（默认）：直接调用 json3_to_srt()（停顿+标点分句）
-          - caption_segmentation.enabled=true：LLM 语义分割 + 展示规则，失败时回退到分句算法
+          - 人工字幕（按行计时）：保留作者分句，直接 json3_to_srt()
+          - caption_segmentation.enabled=true（推荐）：规则打分 + LLM 软投票 + 展示规则
+          - caption_segmentation.enabled=false：旧的停顿+标点分句 json3_to_srt()
         """
         seg_cfg = self.config.get('translator', {}).get('caption_segmentation', {})
 
