@@ -47,7 +47,7 @@ class SubtitleGenerator:
         self.downloader = VideoDownloader(self.config)
         self.transcriber = WhisperTranscriber(self.config)
         self.translator = LLMTranslator(self.config)
-        self.subtitle_merger = SubtitleMerger(self.config)
+        self.subtitle_merger = SubtitleMerger()
         self.video_processor = VideoProcessor(self.config)
 
         # B站上传模块（可选，配置文件不存在时禁用）

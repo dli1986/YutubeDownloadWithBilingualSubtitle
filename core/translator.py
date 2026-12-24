@@ -1,112 +1,66 @@
 """
 LLM翻译模块
-支持多种LLM提供商（Ollama、OpenAI、Claude、GitHub Copilot）进行字幕翻译
-根据视频类型调整翻译风格
+通过 GitHub Copilot（默认）或本地 Ollama 翻译字幕，按视频类型调整翻译风格
 """
 
-import os
 import re
 import logging
 import time
-from typing import Dict, Optional, List
+from typing import Dict, Optional
 import pysrt
-from tqdm import tqdm
+
+from .utils import join_words
 
 
 logger = logging.getLogger(__name__)
 
+_TAG_ONLY = re.compile(r'^\s*(\[[^\]]*\]\s*)+$')
+
+
+def _needs_translation(text: str) -> bool:
+    """[Music] 这类音效标签或不含英文字母的行，原样输出就是正确结果，无需单条重试。"""
+    return bool(re.search(r'[A-Za-z]', text)) and not _TAG_ONLY.match(text)
+
 
 class LLMTranslator:
     """LLM翻译器"""
-    
+
     def __init__(self, config: Dict):
         self.config = config.get('translator', {})
         self.video_types_config = config.get('video_types', {})
-        self.provider = self.config.get('default_provider', 'ollama')
-        
-        # 初始化各个提供商的客户端
-        self._init_clients()
-    
-    def _init_clients(self):
-        """初始化LLM客户端"""
+        self.provider = self.config.get('default_provider', 'github_copilot')
         self.clients = {}
-        
-        # Ollama客户端
-        try:
-            import ollama
-            host = self.config.get('ollama', {}).get('host', 'http://localhost:11434')
-            self.clients['ollama'] = ollama.Client(host=host)
-            # 测试连接
-            try:
-                self.clients['ollama'].list()
-                logger.info(f"✓ Ollama客户端初始化成功 ({host})")
-            except Exception as test_err:
-                logger.warning(f"Ollama服务暂时不可用 ({host}): {test_err}，将在首次调用时重试")
-        except ImportError:
-            logger.warning("Ollama包未安装，请运行: pip install ollama")
-        except Exception as e:
-            logger.warning(f"Ollama客户端初始化失败: {e}")
-        
-        # OpenAI客户端
-        try:
-            from openai import OpenAI
-            api_key = self.config.get('openai', {}).get('api_key') or os.getenv('OPENAI_API_KEY')
-            if api_key:
-                self.clients['openai'] = OpenAI(api_key=api_key)
-                logger.info("OpenAI客户端初始化成功")
-        except Exception as e:
-            logger.warning(f"OpenAI客户端初始化失败: {e}")
-        
-        # Claude客户端
-        try:
-            from anthropic import Anthropic
-            api_key = self.config.get('claude', {}).get('api_key') or os.getenv('ANTHROPIC_API_KEY')
-            if api_key:
-                self.clients['claude'] = Anthropic(api_key=api_key)
-                logger.info("Claude客户端初始化成功")
-        except Exception as e:
-            logger.warning(f"Claude客户端初始化失败: {e}")
+        if self.provider == 'github_copilot':
+            self._init_copilot()
 
-        # GitHub Copilot客户端（需 COPILOT_ENABLED=true 或 config 中 enabled: true）
-        copilot_cfg = self.config.get('github_copilot', {})
-        copilot_enabled = (
-            copilot_cfg.get('enabled', False)
-            or os.getenv('COPILOT_ENABLED', '').lower() in ('1', 'true', 'yes')
-        )
-        if copilot_enabled:
-            try:
-                import atexit
-                from .providers.github_copilot import GithubCopilotProvider
-                provider = GithubCopilotProvider(copilot_cfg)
-                if provider.initialize():
-                    self.clients['github_copilot'] = provider
-                    atexit.register(provider.shutdown)
-            except Exception as e:
-                logger.warning(f"GitHub Copilot客户端初始化失败: {e}")
-    
+    def _init_copilot(self):
+        try:
+            import atexit
+            from .providers.github_copilot import GithubCopilotProvider
+            provider = GithubCopilotProvider(self.config.get('github_copilot', {}))
+            if provider.initialize():
+                self.clients['github_copilot'] = provider
+                atexit.register(provider.shutdown)
+        except Exception as e:
+            logger.warning(f"GitHub Copilot客户端初始化失败: {e}")
+
     def get_translation_prompt(self, video_type: str, text: str) -> str:
-        """
-        根据视频类型生成翻译提示
-        """
-        type_config = self.video_types_config.get(video_type, {})
-        style = type_config.get('translation_style', '准确翻译。')
-        
-        prompt = f"""You are a professional subtitle translator. Translate each numbered English subtitle into Chinese.
+        """根据视频类型生成翻译提示"""
+        style = self.video_types_config.get(video_type, {}).get('translation_style', '准确翻译。')
+        return f"""You are a professional subtitle translator. Translate each numbered English subtitle line into Simplified Chinese.
 Translation style: {style}
 
-CRITICAL RULES — follow exactly:
-1. Output EXACTLY one translated line per input line, numbered to match.
-2. Each subtitle is an independent CC block. Even if the English ends mid-sentence (e.g. ends with "the", "a", "in", "to"), translate it AS-IS — do NOT merge it with the next entry.
-3. Input has N lines → output must have exactly N lines, same numbering.
-4. Output format: "N. Chinese translation" only — no explanations, no extra lines.
-5. Keep sound-effect tags like [Music] or [applause] unchanged.
+RULES — follow exactly:
+1. Output EXACTLY one line per input line with the same number: "N. Chinese translation". No explanations, no extra lines.
+2. Consecutive lines are fragments of the same speech. Use the neighbouring lines as context so the Chinese reads naturally in sequence, but never merge, split or reorder lines.
+3. Keep sound-effect tags like [Music] or [Applause] unchanged.
+4. Use full-width Chinese punctuation (，。？！：；“”), put a space between Chinese and English words or digits, and keep proper nouns, brand names and technical terms (AI, API, GPU, Python, ...) in English.
+5. Address the audience with 你, not 您, unless the speaker is explicitly formal.
 
 {text}
 
 Translation:"""
-        
-        return prompt
-    
+
     def _ensure_ollama_client(self) -> bool:
         """确保Ollama客户端可用，必要时重试连接"""
         if 'ollama' in self.clients:
@@ -123,105 +77,36 @@ Translation:"""
             logger.error(f"Ollama客户端重连失败: {e}")
             return False
 
-    def translate_with_ollama(self, text: str, video_type: str) -> Optional[str]:
-        """使用Ollama翻译"""
-        if not self._ensure_ollama_client():
-            logger.error("Ollama客户端未初始化，请确认 ollama serve 正在运行")
-            return None
-        
+    def _call_llm(self, prompt: str, temperature: Optional[float] = None,
+                  max_tokens: int = 2000) -> Optional[str]:
+        """调用当前 LLM 提供商，失败返回 None。temperature/max_tokens 只对 Ollama 生效（Copilot SDK 不支持）。"""
         try:
-            model = self.config.get('ollama', {}).get('model', 'qwen2.5:7b')
-            temperature = self.config.get('ollama', {}).get('translation_temperature',
-                         self.config.get('ollama', {}).get('temperature', 0.6))
-            
-            prompt = self.get_translation_prompt(video_type, text)
-            
-            # 估计输入长度，设置合理的输出限制
-            # 中文通常比英文短，留些余量
-            estimated_output = len(text) * 2  # 中文token估计
-            max_tokens = min(estimated_output, 2000)  # 最多2000 tokens
-            
-            response = self.clients['ollama'].generate(
-                model=model,
-                prompt=prompt,
-                options={
-                    'temperature': temperature,
-                    'num_predict': max_tokens,  # 限制输出长度
-                    'top_p': 0.9,  # 提高生成速度
-                    'top_k': 40,
-                }
-            )
-            
-            return response['response'].strip()
+            if self.provider == 'github_copilot':
+                client = self.clients.get('github_copilot')
+                if client is None:
+                    logger.error("GitHub Copilot客户端未初始化，请确认已完成认证")
+                    return None
+                result = client.call(prompt)
+                return result.strip() if result else None
+            if self.provider == 'ollama':
+                if not self._ensure_ollama_client():
+                    return None
+                cfg = self.config.get('ollama', {})
+                response = self.clients['ollama'].generate(
+                    model=cfg.get('model', 'qwen2.5:7b'),
+                    prompt=prompt,
+                    options={
+                        'temperature': cfg.get('temperature', 0.3) if temperature is None else temperature,
+                        'num_predict': max_tokens,
+                        'top_p': 0.9,
+                        'top_k': 40,
+                    },
+                )
+                return response['response'].strip()
+            logger.error(f"不支持的提供商: {self.provider}")
         except Exception as e:
-            logger.error(f"Ollama翻译失败: {e}")
-            return None
-    
-    def translate_with_openai(self, text: str, video_type: str) -> Optional[str]:
-        """使用OpenAI翻译"""
-        if 'openai' not in self.clients:
-            logger.error("OpenAI客户端未初始化")
-            return None
-        
-        try:
-            model = self.config.get('openai', {}).get('model', 'gpt-4')
-            temperature = self.config.get('openai', {}).get('translation_temperature',
-                         self.config.get('openai', {}).get('temperature', 0.6))
-            
-            prompt = self.get_translation_prompt(video_type, text)
-            
-            response = self.clients['openai'].chat.completions.create(
-                model=model,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ],
-                temperature=temperature
-            )
-            
-            return response.choices[0].message.content.strip()
-        except Exception as e:
-            logger.error(f"OpenAI翻译失败: {e}")
-            return None
-    
-    def translate_with_claude(self, text: str, video_type: str) -> Optional[str]:
-        """使用Claude翻译"""
-        if 'claude' not in self.clients:
-            logger.error("Claude客户端未初始化")
-            return None
-        
-        try:
-            model = self.config.get('claude', {}).get('model', 'claude-3-sonnet-20240229')
-            temperature = self.config.get('claude', {}).get('translation_temperature',
-                         self.config.get('claude', {}).get('temperature', 0.6))
-            
-            prompt = self.get_translation_prompt(video_type, text)
-            
-            response = self.clients['claude'].messages.create(
-                model=model,
-                max_tokens=1024,
-                temperature=temperature,
-                messages=[
-                    {"role": "user", "content": prompt}
-                ]
-            )
-            
-            return response.content[0].text.strip()
-        except Exception as e:
-            logger.error(f"Claude翻译失败: {e}")
-            return None
-    
-    def translate_with_github_copilot(self, text: str, video_type: str) -> Optional[str]:
-        """使用GitHub Copilot翻译"""
-        if 'github_copilot' not in self.clients:
-            logger.error("GitHub Copilot客户端未初始化，请确认 COPILOT_ENABLED=true 且已完成认证")
-            return None
-
-        try:
-            prompt = self.get_translation_prompt(video_type, text)
-            return self.clients['github_copilot'].call(prompt)
-        except Exception as e:
-            logger.error(f"GitHub Copilot翻译失败: {e}")
-            return None
+            logger.error(f"LLM 调用失败 ({self.provider}): {e}")
+        return None
 
     def translate_title(self, title: str, video_type: str = 'general') -> str:
         """
@@ -244,102 +129,43 @@ Translation:"""
             f"Title: {title}"
         )
 
-        result = None
-        try:
-            provider = self.provider
-            if provider == 'ollama':
-                if not self._ensure_ollama_client():
-                    logger.warning("标题翻译：Ollama 不可用，使用原标题")
-                    return title
-                model = self.config.get('ollama', {}).get('model', 'qwen2.5:7b')
-                response = self.clients['ollama'].generate(
-                    model=model,
-                    prompt=prompt,
-                    options={'temperature': 0.1, 'num_predict': 120, 'top_p': 0.9},
-                )
-                result = response['response'].strip()
-            elif provider == 'openai':
-                if 'openai' not in self.clients:
-                    logger.warning("标题翻译：OpenAI 未初始化，使用原标题")
-                    return title
-                model = self.config.get('openai', {}).get('model', 'gpt-4')
-                response = self.clients['openai'].chat.completions.create(
-                    model=model,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=0.1,
-                    max_tokens=120,
-                )
-                result = response.choices[0].message.content.strip()
-            elif provider == 'claude':
-                if 'claude' not in self.clients:
-                    logger.warning("标题翻译：Claude 未初始化，使用原标题")
-                    return title
-                model = self.config.get('claude', {}).get('model', 'claude-3-sonnet-20240229')
-                response = self.clients['claude'].messages.create(
-                    model=model,
-                    max_tokens=120,
-                    messages=[{"role": "user", "content": prompt}],
-                )
-                result = response.content[0].text.strip()
-            elif provider == 'github_copilot':
-                if 'github_copilot' not in self.clients:
-                    logger.warning("标题翻译：GitHub Copilot 未初始化，使用原标题")
-                    return title
-                result = self.clients['github_copilot'].call(prompt)
-                if result:
-                    result = result.strip()
-        except Exception as e:
-            logger.warning(f"标题翻译失败，使用原标题: {e}")
-            return title
-
+        result = self._call_llm(prompt, temperature=0.1, max_tokens=120)
         if not result:
-            logger.warning(f"标题翻译返回空，使用原标题: {title!r}")
+            logger.warning(f"标题翻译失败，使用原标题: {title!r}")
             return title
 
         translated = result.strip().strip('"').strip("'")
         logger.info(f"标题翻译: {title!r} → {translated!r}")
         return translated
 
-    def translate_text(self, text: str, video_type: str = "general", provider: Optional[str] = None) -> Optional[str]:
-        """
-        翻译文本
-        """
-        provider = provider or self.provider
-        
-        if provider == 'ollama':
-            return self.translate_with_ollama(text, video_type)
-        elif provider == 'openai':
-            return self.translate_with_openai(text, video_type)
-        elif provider == 'claude':
-            return self.translate_with_claude(text, video_type)
-        elif provider == 'github_copilot':
-            return self.translate_with_github_copilot(text, video_type)
-        else:
-            logger.error(f"不支持的提供商: {provider}")
-            return None
-    
+    def translate_text(self, text: str, video_type: str = "general") -> Optional[str]:
+        """翻译编号文本块（每行 "N. text"）"""
+        temperature = self.config.get('ollama', {}).get('translation_temperature', 0.6)
+        return self._call_llm(self.get_translation_prompt(video_type, text),
+                              temperature=temperature, max_tokens=min(len(text) * 2, 4096))
+
     def translate_srt(self, input_srt: str, output_srt: str, video_type: str = "general",
                      batch_size: int = None) -> bool:
         """
         翻译SRT字幕文件
-        batch_size: 批量翻译的字幕数量，默认从config读取，回退到5
+        batch_size: 每次调用翻译的字幕条数，默认从 config 读取
         """
         if batch_size is None:
-            batch_size = self.config.get('batch_size', 5)
+            batch_size = self.config.get('batch_size', 40)
         try:
             subs = pysrt.open(input_srt, encoding='utf-8')
             translated_subs = pysrt.SubRipFile()
             
             total_batches = (len(subs) + batch_size - 1) // batch_size
-            logger.info(f"开始翻译字幕，共 {len(subs)} 条，视频类型: {video_type}")
-            logger.info(f"批次大小: {batch_size}条/批，总批次: {total_batches}")
-            logger.info(f"估计时间: {total_batches * 10 / 60:.1f}-{total_batches * 18 / 60:.1f} 分钟（优化后）")
+            logger.info(f"开始翻译字幕，共 {len(subs)} 条，视频类型: {video_type}，{batch_size} 条/批，共 {total_batches} 批")
             
             start_time = time.time()
             
             # 批量处理字幕
-            for i in tqdm(range(0, len(subs), batch_size), desc="翻译进度"):
+            for i in range(0, len(subs), batch_size):
                 batch = subs[i:i+batch_size]
+                batch_num = i // batch_size + 1
+                logger.info(f"翻译批次 {batch_num}/{total_batches}")
                 
                 # 合并批次中的文本
                 batch_texts = [sub.text for sub in batch]
@@ -347,7 +173,6 @@ Translation:"""
                 
                 # 翻译合并的文本，不足时以半批重试
                 translated_combined = self.translate_text(combined_text, video_type)
-                batch_num = i // batch_size + 1
 
                 def _parse_numbered(raw: str) -> Dict:
                     """从LLM输出中提取编号行，返回 {1-based index: text}"""
@@ -398,7 +223,7 @@ Translation:"""
 
                 # 逐条验证：结果与英文原文相同说明未翻译，单独重试一次
                 for j in range(len(batch)):
-                    if translated_texts[j] == batch_texts[j]:
+                    if translated_texts[j] == batch_texts[j] and _needs_translation(batch_texts[j]):
                         single_prompt = f"1. {batch_texts[j]}"
                         single_result = self.translate_text(single_prompt, video_type)
                         if single_result:
@@ -430,194 +255,6 @@ Translation:"""
             logger.error(f"SRT翻译失败: {e}")
             return False
 
-    # ──────────────────────────────────────────────────────────────────────────
-    # 工业级字幕分割（Caption Segmentation）
-    # ──────────────────────────────────────────────────────────────────────────
-
-    def _call_llm_raw(self, prompt: str) -> Optional[str]:
-        """
-        直接调用当前 LLM 提供商，不包装翻译前缀。
-        用于字幕分割等非翻译任务。
-        """
-        provider = self.provider
-        try:
-            if provider == 'ollama' and self._ensure_ollama_client():
-                model = self.config.get('ollama', {}).get('model', 'qwen3:8b')
-                temp  = self.config.get('ollama', {}).get('temperature', 0.3)
-                resp  = self.clients['ollama'].generate(
-                    model=model, prompt=prompt,
-                    options={'temperature': temp, 'num_predict': 1200}
-                )
-                return resp['response'].strip()
-
-            elif provider == 'openai' and 'openai' in self.clients:
-                model = self.config.get('openai', {}).get('model', 'gpt-4')
-                temp  = self.config.get('openai', {}).get('temperature', 0.3)
-                resp  = self.clients['openai'].chat.completions.create(
-                    model=model, temperature=temp,
-                    messages=[{"role": "user", "content": prompt}]
-                )
-                return resp.choices[0].message.content.strip()
-
-            elif provider == 'claude' and 'claude' in self.clients:
-                model = self.config.get('claude', {}).get('model', 'claude-3-sonnet-20240229')
-                temp  = self.config.get('claude', {}).get('temperature', 0.3)
-                resp  = self.clients['claude'].messages.create(
-                    model=model, max_tokens=600, temperature=temp,
-                    messages=[{"role": "user", "content": prompt}]
-                )
-                return resp.content[0].text.strip()
-
-            elif provider == 'github_copilot' and 'github_copilot' in self.clients:
-                return self.clients['github_copilot'].call(prompt)
-        except Exception as e:
-            logger.error(f"_call_llm_raw 失败: {e}")
-        return None
-
-    def _fallback_groups(self, words: list, max_chars: int = 70) -> list:
-        """
-        停顿+标点分句（LLM 失败时的 fallback），与 json3_to_srt 逻辑一致。
-        返回 [[word_idx, ...], ...]（0-based）。
-        """
-        LONG_PAUSE_MS = 1500
-        PUNCT_GAP_MS  = 300
-        MAX_DUR_MS    = 8_000
-
-        groups: list = []
-        seg: list = []   # [(local_idx, word_dict), ...]
-
-        def flush():
-            if seg:
-                groups.append([i for i, _ in seg])
-                seg.clear()
-
-        for i, w in enumerate(words):
-            if seg:
-                prev_ms   = seg[-1][1]['abs_ms']
-                gap       = w['abs_ms'] - prev_ms
-                dur       = w['abs_ms'] - seg[0][1]['abs_ms']
-                tmp       = ''.join(d['word'] for _, d in seg)
-                prev_word = seg[-1][1]['word'].rstrip()
-                ends_sent = bool(prev_word) and prev_word[-1] in '.!?'
-                if (
-                    (ends_sent and gap > PUNCT_GAP_MS)
-                    or gap > LONG_PAUSE_MS
-                    or len(tmp) + len(w['word']) > max_chars
-                    or dur > MAX_DUR_MS
-                ):
-                    flush()
-            seg.append((i, w))
-
-        flush()
-        return groups
-
-    def segment_captions(self, words: list, video_type: str = 'general') -> list:
-        """
-        LLM 语义分割（Caption Segmentation）。
-
-        将词级时间流按语义与展示规则分割为字幕单元：
-          1. 将词流分批（batch_words 词/批）发送给 LLM
-          2. LLM 返回每个字幕单元的首词编号（1-based 全局编号）
-          3. 解析编号 → 转换为 0-based 词索引分组
-          4. 任意批次失败时自动 fallback 到字符数简单分组
-
-        返回 [[word_idx, ...], ...]（0-based）
-        """
-        seg_cfg   = self.config.get('caption_segmentation', {})
-        max_chars = seg_cfg.get('max_chars_per_line', 70)
-        batch_sz  = seg_cfg.get('batch_words', 150)
-
-        # 每个字幕单元约含多少词（用于 prompt 提示）
-        avg_word_len = 5  # 英文词平均字符数
-        approx_words_per_unit = max(4, max_chars // (avg_word_len + 1))
-
-        all_starts: list[int] = []  # 1-based 全局起始词编号
-
-        for batch_start in range(0, len(words), batch_sz):
-            batch = words[batch_start:batch_start + batch_sz]
-
-            # 展示时去除前导空格，避免 LLM 困惑
-            word_list_str = '\n'.join(
-                f"{batch_start + i + 1}: {w['word'].strip()}"
-                for i, w in enumerate(batch)
-            )
-            first_num = batch_start + 1
-            ex_a, ex_b = first_num, first_num + approx_words_per_unit
-
-            prompt = (
-                f"You are a professional subtitle segmenter. "
-                f"Given the numbered word list below (from a spoken video), "
-                f"output the START word number of each subtitle unit.\n\n"
-                f"Rules:\n"
-                f"1. Each unit must be semantically complete "
-                f"(do NOT break inside a noun phrase, verb phrase, or prepositional phrase)\n"
-                f"2. Each unit should be roughly {approx_words_per_unit} words "
-                f"(max {max_chars} characters when joined)\n"
-                f"3. Preferred break points: after sentence-ending punctuation (.!?), "
-                f"before conjunctions (and/but/or/so), before a new clause\n"
-                f"4. The first unit MUST start at word number {first_num}\n\n"
-                f"Words:\n{word_list_str}\n\n"
-                f"Output ONLY a comma-separated list of start word numbers. "
-                f"Example: {ex_a}, {ex_b}, ...\n"
-                f"Output:"
-            )
-
-            raw    = self._call_llm_raw(prompt)
-            parsed = []
-            if raw:
-                parsed = [
-                    int(m) for m in re.findall(r'\b\d+\b', raw)
-                    if batch_start + 1 <= int(m) <= batch_start + len(batch)
-                ]
-
-            if len(parsed) >= 2:
-                # 校验 LLM 输出合理性：平均 group 字符数应在 [10, max_chars*1.5] 范围内
-                avg_group_size = len(batch) / len(parsed)
-                avg_chars = avg_group_size * 5  # 平均词长约 5 字符
-                if avg_chars < 8 or avg_chars > max_chars * 1.8:
-                    logger.warning(
-                        f"  批次 {batch_start+1}-{batch_start+len(batch)} LLM 输出异常"
-                        f"（avg {avg_chars:.0f} chars/unit），使用 fallback"
-                    )
-                    fb = self._fallback_groups(
-                        words[batch_start:batch_start + len(batch)], max_chars
-                    )
-                    for g in fb:
-                        all_starts.append(batch_start + g[0] + 1)
-                else:
-                    if parsed[0] != batch_start + 1:
-                        parsed.insert(0, batch_start + 1)
-                    all_starts.extend(parsed)
-                    logger.info(
-                        f"  分割批次 {batch_start+1}-{batch_start+len(batch)}: "
-                        f"{len(parsed)} 个字幕单元"
-                    )
-            else:
-                logger.warning(
-                    f"  批次 {batch_start+1}-{batch_start+len(batch)} 分割失败，"
-                    f"使用简单分组"
-                )
-                fb = self._fallback_groups(
-                    words[batch_start:batch_start + len(batch)], max_chars
-                )
-                for g in fb:
-                    all_starts.append(batch_start + g[0] + 1)
-
-        if not all_starts:
-            logger.warning("字幕分割全部失败，使用简单分组")
-            return self._fallback_groups(words, max_chars)
-
-        # 1-based 全局起始 → 0-based 词索引分组
-        starts = sorted(set(all_starts))
-        groups = []
-        for i, s1 in enumerate(starts):
-            s0 = s1 - 1
-            e0 = (starts[i + 1] - 1) if i + 1 < len(starts) else len(words)
-            groups.append(list(range(s0, e0)))
-
-        logger.info(f"字幕分割完成：{len(words)} 词 → {len(groups)} 条字幕单元")
-        return groups
-
     def validate_breaks_llm(self, words: list, candidates: list) -> dict:
         """
         LLM soft advisor for subtitle break points.
@@ -630,22 +267,13 @@ Translation:"""
         Hard blocks (deterministic score == 0.0) are never sent here.
         Called only for ambiguous boundaries (score ∈ [0.30, 0.65]).
 
-        Batched in groups of 20 to keep prompts short.
+        Batched in groups of 200 (one or two calls per video).
         """
         if not candidates or not words:
             return {}
 
         WINDOW = 6   # words of context each side of boundary
-        BATCH  = 20
-
-        def _join_w(ws):
-            text = ''
-            for w in ws:
-                wt = w['word']
-                if text and not text[-1].isspace() and not wt[0].isspace():
-                    text += ' '
-                text += wt
-            return re.sub(r'\s+', ' ', text).strip()
+        BATCH  = 200
 
         all_votes: dict = {}
 
@@ -655,8 +283,8 @@ Translation:"""
             for n, idx in enumerate(batch, 1):
                 lo  = max(0, idx - WINDOW + 1)
                 hi  = min(len(words), idx + 1 + WINDOW)
-                lft = _join_w(words[lo:idx + 1])
-                rgt = _join_w(words[idx + 1:hi])
+                lft = join_words(words[lo:idx + 1])
+                rgt = join_words(words[idx + 1:hi])
                 items.append(f"{n}. «{lft}» | «{rgt}»")
 
             numbered = '\n'.join(items)
@@ -671,7 +299,7 @@ Translation:"""
                 "No explanations.\nExample:\n1: Y\n2: N\n3: Y"
             )
 
-            raw = self._call_llm_raw(prompt)
+            raw = self._call_llm(prompt)
             if raw:
                 for m in re.finditer(r'(\d+)\s*[:.)]\s*([YyNn])', raw):
                     n = int(m.group(1)) - 1

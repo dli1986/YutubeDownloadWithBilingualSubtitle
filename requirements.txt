@@ -2,15 +2,14 @@
 yt-dlp[default]>=2026.12.12
 openai-whisper>=20231117
 pysrt>=1.1.2
+# ffmpeg is used as a binary (must be on PATH), no Python wrapper needed
 
-# Video processing
-ffmpeg-python>=0.2.0
+# Subtitle segmentation: without spaCy a weaker heuristic is used
+spacy>=3.7   # then: python -m spacy download en_core_web_sm
 
 # LLM integration
-ollama>=0.1.0
-openai>=1.0.0
-anthropic>=0.18.0
-github-copilot-sdk>=1.0.0   # GitHub Copilot provider (optional)
+github-copilot-sdk>=1.0.0   # GitHub Copilot provider (default)
+ollama>=0.1.0               # optional local provider
 
 # Bilibili upload
 bilibili-api-python
@@ -19,8 +18,3 @@ bilibili-api-python
 pyyaml>=6.0
 python-dotenv>=1.0.0
 tqdm>=4.65.0
-requests>=2.31.0
-
-# Data handling
-pandas>=2.0.0
-pysrt>=1.1.2

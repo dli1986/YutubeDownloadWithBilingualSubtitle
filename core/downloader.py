@@ -8,7 +8,7 @@ import time
 import random
 import logging
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict
 import yt_dlp
 
 
@@ -25,7 +25,6 @@ class VideoDownloader:
     def __init__(self, config: Dict):
         self.config = config.get('downloader', {})
         self.cache_dir = config.get('cache', {}).get('cache_dir', './cache')
-        self.download_delay = self.config.get('download_delay', 300)
         self.min_delay = self.config.get('min_delay', 30)   # 随机延迟下限（秒）
         self.max_delay = self.config.get('max_delay', 90)   # 随机延迟上限（秒）
         self.max_retries = self.config.get('max_retries', 3)
@@ -80,182 +79,6 @@ class VideoDownloader:
             time.sleep(wait_time)
 
         self.last_download_time = time.time()
-    
-    def get_video_info(self, url: str) -> Optional[Dict]:
-        """
-        获取视频信息而不下载
-        """
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'extract_flat': False,
-        }
-        
-        if self.config.get('proxy'):
-            ydl_opts['proxy'] = self.config['proxy']
-        self._apply_cookies(ydl_opts)
-
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=False)
-                return {
-                    'id': info.get('id'),
-                    'title': info.get('title'),
-                    'duration': info.get('duration'),
-                    'description': info.get('description'),
-                    'uploader': info.get('uploader'),
-                    'uploader_id': info.get('uploader_id'),
-                    'upload_date': info.get('upload_date'),
-                }
-        except Exception as e:
-            logger.error(f"获取视频信息失败: {e}")
-            return None
-    
-    def download_video(self, url: str, output_path: str) -> bool:
-        """
-        下载视频文件
-        使用配置的视频质量设置
-        """
-        self._wait_if_needed()
-        
-        # 从配置获取视频质量设置
-        video_quality = self.config.get('video_quality', 'bestvideo+bestaudio/best')
-        
-        # 根据配置构建format字符串
-        if video_quality == '1080p':
-            # 1080p: 允许任何格式(mp4/webm)，选择最高质量
-            format_str = 'bestvideo[height<=1080]+bestaudio/best[height<=1080]'
-        elif video_quality == '720p':
-            format_str = 'bestvideo[height<=720]+bestaudio/best[height<=720]'
-        elif video_quality == '480p':
-            format_str = 'bestvideo[height<=480]+bestaudio/best[height<=480]'
-        elif video_quality == 'best':
-            # 最佳质量：不限制格式和分辨率
-            format_str = 'bestvideo+bestaudio/best'
-        else:
-            # 自定义格式
-            format_str = video_quality
-        
-        # yt-dlp选项
-        ydl_opts = {
-            'format': format_str,
-            'outtmpl': output_path,
-            'quiet': False,
-            'no_warnings': False,
-            # 合并视频和音频
-            'merge_output_format': 'mp4',  # 最终输出为mp4
-            # 重试选项（增强以应对403错误）
-            'retries': 10,
-            'fragment_retries': 10,
-            'file_access_retries': 5,
-            'socket_timeout': 30,
-            # 伪装成真实浏览器，降低被检测概率
-            'http_headers': {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'en-us,en;q=0.5',
-                'Sec-Fetch-Mode': 'navigate',
-            },
-            # 限速以避免触发反爬虫（可选，降低下载速度但更安全）
-            # 'ratelimit': 5000000,  # 5MB/s，取消注释以启用
-        }
-        
-        if self.config.get('proxy'):
-            ydl_opts['proxy'] = self.config['proxy']
-        self._apply_cookies(ydl_opts)
-
-        for attempt in range(self.max_retries):
-            try:
-                logger.info(f"下载视频 (尝试 {attempt + 1}/{self.max_retries})...")
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.download([url])
-                
-                # 验证文件是否真的下载成功
-                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                    logger.info(f"视频下载成功: {output_path}")
-                    return True
-                else:
-                    raise Exception("下载的文件为空")
-                    
-            except Exception as e:
-                logger.error(f"视频下载失败 (尝试 {attempt + 1}): {str(e)}")
-                if attempt < self.max_retries - 1:
-                    # 403错误时延长等待时间，让YouTube "冷却"
-                    wait_time = self.retry_delay * (2 ** attempt)  # 指数退避: 30s, 60s, 120s
-                    logger.info(f"等待{wait_time}秒后重试... (403错误需要更长冷却时间)")
-                    time.sleep(wait_time)
-        
-        return False
-    
-    def download_subtitles(self, url: str, output_dir: str, langs: list = ['en']) -> Dict[str, Optional[str]]:
-        """
-        下载字幕文件
-        返回: {'en': 'path/to/en.vtt', 'zh-Hans': 'path/to/zh.vtt'}
-        """
-        self._wait_if_needed()
-        
-        subtitle_paths = {}
-        
-        for lang in langs:
-            ydl_opts = {
-                'skip_download': True,
-                'writesubtitles': True,
-                'writeautomaticsub': True,
-                'subtitleslangs': [lang],
-                # json3 提供逐字时间戳，可重建无重叠句子段；srv3/vtt 作为降级备选
-                'subtitlesformat': 'json3/srv3/vtt',
-                'outtmpl': os.path.join(output_dir, '%(id)s.%(ext)s'),
-                'quiet': False,
-            }
-            
-            if self.config.get('proxy'):
-                ydl_opts['proxy'] = self.config['proxy']
-            self._apply_cookies(ydl_opts)
-
-            for attempt in range(self.max_retries):
-                try:
-                    logger.info(f"下载 {lang} 字幕 (尝试 {attempt + 1}/{self.max_retries})...")
-                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                        info = ydl.extract_info(url, download=True)
-                        video_id = info['id']
-                        
-                        # 检查可用的字幕类型
-                        available_subs = info.get('subtitles', {})
-                        auto_subs = info.get('automatic_captions', {})
-                        
-                        # 查找生成的字幕文件（srv3 格式）
-                        subtitle_file = os.path.join(output_dir, f"{video_id}.{lang}.srv3")
-                        # 兼容回退：若 srv3 不可用时 yt-dlp 可能退回 vtt
-                        if not os.path.exists(subtitle_file):
-                            subtitle_file = os.path.join(output_dir, f"{video_id}.{lang}.vtt")
-                        
-                        if os.path.exists(subtitle_file):
-                            # 判断是手动字幕还是自动字幕
-                            is_manual = lang in available_subs
-                            is_auto = lang in auto_subs
-                            
-                            sub_type = "人工字幕" if is_manual else ("自动字幕(CC)" if is_auto else "字幕")
-                            subtitle_paths[lang] = subtitle_file
-                            logger.info(f"✓ {lang} {sub_type}下载成功: {subtitle_file}")
-                            break
-                        else:
-                            logger.warning(f"✗ 该视频不提供 {lang} 字幕（无人工字幕，也无自动生成）")
-                            subtitle_paths[lang] = None
-                            break
-                
-                except Exception as e:
-                    logger.error(f"{lang} 字幕下载失败 (尝试 {attempt + 1}): {e}")
-                    if attempt < self.max_retries - 1:
-                        time.sleep(30)
-                    else:
-                        subtitle_paths[lang] = None
-            
-            # 每个字幕下载后等待，避免连续请求
-            if lang != langs[-1]:  # 不是最后一个
-                logger.info(f"等待 {self.download_delay} 秒后下载下一个字幕...")
-                time.sleep(self.download_delay)
-        
-        return subtitle_paths
     
     def download_all(self, url: str, video_id: str) -> Dict:
         """

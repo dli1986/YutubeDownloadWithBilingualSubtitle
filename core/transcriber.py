@@ -13,6 +13,14 @@ import whisper
 import pysrt
 from datetime import timedelta
 
+from .utils import join_words
+
+
+def _ms_to_srt(ms: int) -> str:
+    h, m, s, f = ms // 3_600_000, (ms % 3_600_000) // 60_000, (ms % 60_000) // 1_000, ms % 1_000
+    return f"{h:02d}:{m:02d}:{s:02d},{f:03d}"
+
+
 # ── Semantic Break Scorer (spaCy-backed, lazy-loaded) ────────────────────────
 class SemanticBreakScorer:
     """
@@ -420,13 +428,6 @@ class WhisperTranscriber:
             # 每个 VTT entry 显示约 2 行文本，后一条开头重复前一条结尾
             # 提取每条 entry 中的"新增部分"，按句子边界重新分段
 
-            def _ms_to_srt_time(ms: int) -> str:
-                h  = ms // 3_600_000
-                m  = (ms % 3_600_000) // 60_000
-                s  = (ms % 60_000) // 1_000
-                f  = ms % 1_000
-                return f"{h:02d}:{m:02d}:{s:02d},{f:03d}"
-
             def _get_new_suffix(prev: str, curr: str) -> str:
                 """返回 curr 中不与 prev 末尾重叠的新增部分。"""
                 prev_words = prev.split()
@@ -475,14 +476,14 @@ class WhisperTranscriber:
                     if ends_sent or len(combined) > MAX_CHAR or duration > MAX_MS:
                         s_ms = buf[0][0]
                         e_ms = buf[-1][1]
-                        tl   = f"{_ms_to_srt_time(s_ms)} --> {_ms_to_srt_time(e_ms)}"
+                        tl   = f"{_ms_to_srt(s_ms)} --> {_ms_to_srt(e_ms)}"
                         result.append((s_ms, e_ms, tl, combined))
                         buf = []
                 if buf:
                     combined = ' '.join(t for _, _, t in buf)
                     s_ms = buf[0][0]
                     e_ms = buf[-1][1]
-                    tl   = f"{_ms_to_srt_time(s_ms)} --> {_ms_to_srt_time(e_ms)}"
+                    tl   = f"{_ms_to_srt(s_ms)} --> {_ms_to_srt(e_ms)}"
                     result.append((s_ms, e_ms, tl, combined))
                 return result
 
@@ -515,13 +516,6 @@ class WhisperTranscriber:
 
             tree = ET.parse(srv3_path)
             root = tree.getroot()
-
-            def _ms_to_srt(ms: int) -> str:
-                h = ms // 3_600_000
-                m = (ms % 3_600_000) // 60_000
-                s = (ms % 60_000) // 1_000
-                f = ms % 1_000
-                return f"{h:02d}:{m:02d}:{s:02d},{f:03d}"
 
             entries = []
             # srv3 结构：<timedtext><body><p t="..." d="...">text</p>...
@@ -592,13 +586,6 @@ class WhisperTranscriber:
             with open(json3_path, encoding='utf-8') as f:
                 data = json.load(f)
 
-            def _ms_to_srt(ms: int) -> str:
-                h = ms // 3_600_000
-                m = (ms % 3_600_000) // 60_000
-                s = (ms % 60_000) // 1_000
-                f = ms % 1_000
-                return f"{h:02d}:{m:02d}:{s:02d},{f:03d}"
-
             entries = []  # (start_ms, end_ms, text)
             for ev in data.get('events', []):
                 if ev.get('aAppend', 0) == 1:
@@ -612,15 +599,8 @@ class WhisperTranscriber:
                     continue
 
                 # 拼接本 event 所有词；首词可能无前导空格，跨词补空格
-                text = ''
-                for seg in segs:
-                    w = seg.get('utf8', '')
-                    if not w or w == '\n':
-                        continue
-                    if text and not text[-1].isspace() and not w[0].isspace():
-                        text += ' '
-                    text += w
-                text = re.sub(r'\s+', ' ', text).strip()
+                text = join_words([{'word': seg['utf8']} for seg in segs
+                                   if seg.get('utf8') and seg['utf8'] != '\n'])
                 if not text:
                     continue
 
@@ -721,15 +701,6 @@ class WhisperTranscriber:
 
         scorer = SemanticBreakScorer.get()
 
-        def _join_w(ws):
-            text = ''
-            for w in ws:
-                wt = w['word']
-                if text and not text[-1].isspace() and not wt[0].isspace():
-                    text += ' '
-                text += wt
-            return re.sub(r'\s+', ' ', text).strip()
-
         scores = []
         for i in range(len(words) - 1):
             last_char = words[i]['word'].rstrip()[-1:]
@@ -750,8 +721,8 @@ class WhisperTranscriber:
             # Semantic signal (context window around boundary)
             lo = max(0, i - context_window + 1)
             hi = min(len(words), i + 1 + context_window)
-            left_text  = _join_w(words[lo:i + 1])
-            right_text = _join_w(words[i + 1:hi])
+            left_text  = join_words(words[lo:i + 1])
+            right_text = join_words(words[i + 1:hi])
             sem_s = scorer.score(left_text, right_text) if right_text else 1.0
 
             # Hard block: semantic constraint says never break here
@@ -804,15 +775,6 @@ class WhisperTranscriber:
                 delta = LLM_WEIGHT * (1.0 if voted_yes else -1.0)
                 scores[idx] = round(max(0.01, min(1.0, scores[idx] + delta)), 3)
 
-        def _join_w(ws):
-            text = ''
-            for w in ws:
-                wt = w['word']
-                if text and not text[-1].isspace() and not wt[0].isspace():
-                    text += ' '
-                text += wt
-            return re.sub(r'\s+', ' ', text).strip()
-
         groups    = []
         cur_start = 0
 
@@ -830,7 +792,7 @@ class WhisperTranscriber:
                 continue
 
             # Constraint metrics for current group
-            cur_text   = _join_w(words[cur_start:i + 1])
+            cur_text   = join_words(words[cur_start:i + 1])
             cur_chars  = len(cur_text)
             next_chars = len(words[i + 1]['word'].strip())
             after_add  = cur_chars + 1 + next_chars
@@ -871,23 +833,6 @@ class WhisperTranscriber:
           - 相邻条目间隔 ≥ min_gap_ms
         """
         try:
-            def _ms_to_srt(ms: int) -> str:
-                h = ms // 3_600_000
-                m = (ms % 3_600_000) // 60_000
-                s = (ms % 60_000) // 1_000
-                f = ms % 1_000
-                return f"{h:02d}:{m:02d}:{s:02d},{f:03d}"
-
-            def _join_words(word_dicts: list) -> str:
-                """拼接词文本，处理跨 event 边界缺失前导空格的情况。"""
-                text = ''
-                for w in word_dicts:
-                    wt = w['word']
-                    if text and not text[-1].isspace() and not wt[0].isspace():
-                        text += ' '
-                    text += wt
-                return re.sub(r'\s+', ' ', text).strip()
-
             def _format_lines(text: str) -> str:
                 """
                 按行宽规则格式化文本。
@@ -961,7 +906,7 @@ class WhisperTranscriber:
 
                 def _gtext(g):
                     gw2 = [words[idx] for idx in g if idx < len(words)]
-                    return _join_words(gw2).strip() if gw2 else ''
+                    return join_words(gw2).strip() if gw2 else ''
 
                 def _inter_gap(g_cur, g_nxt):
                     """g_cur 末词结束 → g_nxt 首词开始 的间隔（ms），范围 0+。"""
@@ -1066,7 +1011,7 @@ class WhisperTranscriber:
                 if not gw:
                     continue
 
-                text = _join_words(gw)
+                text = join_words(gw)
                 if not text:
                     continue
 
@@ -1088,8 +1033,8 @@ class WhisperTranscriber:
                             cur = [w]
                             cur_chars = len(wt)
                         else:
-                            cur_text  = _join_words(cur)
-                            rest_text = _join_words(gw[idx_w:])
+                            cur_text  = join_words(cur)
+                            rest_text = join_words(gw[idx_w:])
                             sc = scorer.score(cur_text, rest_text)
                             over_tolerance = cur_chars + add > SPLIT_TOLERANCE
                             HARD_BLOCK_THRESHOLD = 0.1  # score below this = never cut
@@ -1120,7 +1065,7 @@ class WhisperTranscriber:
                 # ────────────────────────────────────────────────────────────
 
                 for sg in sub_groups:
-                    sg_text = _join_words(sg)
+                    sg_text = join_words(sg)
                     if not sg_text:
                         continue
 

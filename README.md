@@ -872,7 +872,6 @@ translated_combined = self.translate_text(combined_text, video_type)
 - 确认FFmpeg已正确安装：`ffmpeg -version`
 - Windows用户注意路径转义
 - 检查视频文件是否损坏
-- 尝试使用 `remux_video` 重新封装
 
 ### Q5: 内存不足？
 
@@ -898,7 +897,7 @@ Subtitle/
 ├── core/                      # 核心处理模块
 │   ├── downloader.py          # 视频下载模块（yt-dlp）
 │   ├── transcriber.py         # 转录模块（Whisper + SemanticBreakScorer）
-│   ├── translator.py          # LLM翻译模块（Ollama/OpenAI/Claude）
+│   ├── translator.py          # LLM翻译模块（GitHub Copilot / Ollama）
 │   ├── subtitle_merger.py     # 字幕合并模块
 │   ├── video_processor.py     # 视频处理模块（ffmpeg）
 │   ├── cache_manager.py       # 缓存管理模块（含上传状态跟踪）
@@ -941,10 +940,9 @@ Subtitle/
 
 ### 添加新的LLM提供商
 
-1. 在 `translator.py` 的 `_init_clients` 中添加客户端初始化
-2. 实现 `translate_with_newprovider` 方法
-3. 在 `translate_text` 中添加分支
-4. 更新 `config.yaml` 添加配置项
+1. 在 `translator.py` 的 `__init__` 中初始化客户端
+2. 在 `_call_llm` 中添加对应分支（所有翻译/标题/断句调用都经过这里）
+3. 更新 `config.yaml` 添加配置项
 
 ### 自定义视频类型
 

@@ -95,18 +95,15 @@ def sanitize_filename(filename: str) -> str:
     return filename
 
 
-def format_time(seconds: float) -> str:
-    """将秒数格式化为可读时间"""
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = int(seconds % 60)
-    
-    if hours > 0:
-        return f"{hours}h {minutes}m {secs}s"
-    elif minutes > 0:
-        return f"{minutes}m {secs}s"
-    else:
-        return f"{secs}s"
+def join_words(words: List[Dict]) -> str:
+    """拼接词级时间流文本：相邻词都不带空白时补一个空格，再折叠多余空白。"""
+    text = ''
+    for w in words:
+        wt = w['word']
+        if text and not text[-1].isspace() and not wt[0].isspace():
+            text += ' '
+        text += wt
+    return re.sub(r'\s+', ' ', text).strip()
 
 
 def ensure_dir(path: str):
@@ -123,17 +120,3 @@ def get_output_path(video_id: str, filename: str, output_dir: str = "./output",
         video_dir = Path(output_dir) / video_id
     ensure_dir(str(video_dir))
     return str(video_dir / filename)
-
-
-def merge_srt_times(start1, end1, start2, end2):
-    """
-    合并两个字幕的时间轴，返回重叠范围
-    """
-    # 计算重叠的开始和结束时间
-    overlap_start = max(start1.ordinal, start2.ordinal)
-    overlap_end = min(end1.ordinal, end2.ordinal)
-    
-    # 检查是否有重叠
-    if overlap_start < overlap_end:
-        return True, overlap_start, overlap_end
-    return False, None, None
