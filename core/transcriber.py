@@ -577,7 +577,7 @@ class WhisperTranscriber:
         策略：完全按照 json3 的 event 结构直接渲染。
           - 每个无 aAppend 的 event = 一条 SRT 条目
           - 时间戳直接使用 tStartMs / (tStartMs + dDurationMs)
-          - 只做末尾钳位（将 end 限制为下一条 start）以消除重叠
+          - 过短的条目在不与下一条重叠的前提下延长到 0.833 秒；与下一条重叠时截到下一条开始
           - 不做任何合并、分句或停顿检测
         """
         try:
@@ -610,12 +610,14 @@ class WhisperTranscriber:
                 logger.warning(f"json3 文件中未找到有效条目: {json3_path}")
                 return False
 
-            # 末尾钳位：消除相邻条目的时间重叠
-            for i in range(len(entries) - 1):
-                s_i, e_i, t_i = entries[i]
-                s_next = entries[i + 1][0]
-                if e_i > s_next:
-                    entries[i] = (s_i, s_next, t_i)
+            # 个别人工字幕 event 乱序，不排序的话钳位会得到结束早于开始的条目
+            entries.sort(key=lambda e: e[0])
+            MIN_DUR_MS = 833
+            for i, (s_i, e_i, t_i) in enumerate(entries):
+                e_i = max(e_i, s_i + MIN_DUR_MS)
+                if i + 1 < len(entries):
+                    e_i = min(e_i, entries[i + 1][0])
+                entries[i] = (s_i, e_i, t_i)
 
             srt_lines = []
             for idx, (start, end, text) in enumerate(entries, 1):
@@ -631,6 +633,15 @@ class WhisperTranscriber:
         except Exception as e:
             logger.error(f"json3转SRT失败: {e}")
             return False
+
+    def json3_has_word_timing(self, json3_path: str) -> bool:
+        """自动字幕逐词带 tOffsetMs；人工字幕按行计时，没有词级时间。"""
+        import json
+        with open(json3_path, encoding='utf-8') as f:
+            data = json.load(f)
+        segs = [s for ev in data.get('events', []) for s in (ev.get('segs') or [])
+                if s.get('utf8', '').strip()]
+        return bool(segs) and sum('tOffsetMs' in s for s in segs) / len(segs) > 0.3
 
     def json3_extract_words(self, json3_path: str) -> list:
         """

@@ -405,6 +405,11 @@ class SubtitleGenerator:
         """
         seg_cfg = self.config.get('translator', {}).get('caption_segmentation', {})
 
+        if not self.transcriber.json3_has_word_timing(json3_path):
+            # 没有词级时间时重新分句只会把多行拼成超长条
+            logger.info("  人工字幕（按行计时）：保留作者分句，直接转换")
+            return self.transcriber.json3_to_srt(json3_path, en_srt_path)
+
         if not seg_cfg.get('enabled', False):
             logger.info("  使用停顿+标点分句算法（caption_segmentation.enabled=false）")
             return self.transcriber.json3_to_srt(json3_path, en_srt_path)

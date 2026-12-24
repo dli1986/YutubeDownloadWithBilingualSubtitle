@@ -4,11 +4,13 @@
 """
 
 import os
+import json
 import time
 import random
+import shutil
 import logging
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 import yt_dlp
 
 
@@ -17,6 +19,12 @@ logger = logging.getLogger(__name__)
 
 class MembersOnlyError(Exception):
     """会员专属视频：非会员无法下载，重试没有意义。"""
+
+
+def _json3_end_seconds(path: str) -> float:
+    with open(path, encoding='utf-8') as f:
+        events = [e for e in json.load(f).get('events', []) if e.get('segs')]
+    return max((e.get('tStartMs', 0) + e.get('dDurationMs', 0) for e in events), default=0) / 1000
 
 
 class VideoDownloader:
@@ -79,6 +87,31 @@ class VideoDownloader:
             time.sleep(wait_time)
 
         self.last_download_time = time.time()
+
+    def _prefer_auto_if_partial(self, ydl_opts: dict, url: str, manual_json3: str,
+                                duration: Optional[float]):
+        """人工字幕只覆盖视频前一小段时（常见于儿歌合集只做了第一首），改用覆盖全片的自动字幕。"""
+        if not duration:
+            return
+        manual_cov = _json3_end_seconds(manual_json3) / duration
+        if manual_cov >= 0.5:
+            return
+        auto_dir = os.path.join(os.path.dirname(manual_json3), 'auto')
+        opts = {**ydl_opts, 'skip_download': True, 'writesubtitles': False, 'writeautomaticsub': True,
+                'subtitleslangs': ['en'], 'subtitlesformat': 'json3',
+                'outtmpl': os.path.join(auto_dir, '%(id)s.%(ext)s')}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.extract_info(url, download=True)
+            auto_json3 = os.path.join(auto_dir, os.path.basename(manual_json3))
+            auto_cov = _json3_end_seconds(auto_json3) / duration
+            if auto_cov >= max(0.5, 2 * manual_cov):
+                os.replace(auto_json3, manual_json3)
+                logger.info(f"人工字幕只覆盖视频的 {manual_cov:.0%}，改用自动字幕（覆盖 {auto_cov:.0%}）")
+        except Exception as e:
+            logger.warning(f"人工字幕只覆盖 {manual_cov:.0%}，获取自动字幕失败，继续用人工字幕: {e}")
+        finally:
+            shutil.rmtree(auto_dir, ignore_errors=True)
     
     def download_all(self, url: str, video_id: str) -> Dict:
         """
@@ -199,6 +232,8 @@ class VideoDownloader:
                         ext = os.path.splitext(subtitle_file)[1]
                         results['subtitles']['en'] = subtitle_file
                         logger.info(f"✓ en {sub_type}下载成功 ({ext}): {subtitle_file}")
+                        if is_manual and ext == '.json3':
+                            self._prefer_auto_if_partial(ydl_opts, url, subtitle_file, dl_info.get('duration'))
                     else:
                         logger.warning("✗ 未找到英文字幕（视频无字幕或字幕未生成）")
                         results['subtitles']['en'] = None
