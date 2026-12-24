@@ -100,10 +100,11 @@ def join_words(words: List[Dict]) -> str:
     text = ''
     for w in words:
         wt = w['word']
-        if text and not text[-1].isspace() and not wt[0].isspace():
+        if text and not text[-1].isspace() and not wt[0].isspace() and not text.endswith('-'):
             text += ' '
         text += wt
-    return re.sub(r'\s+', ' ', text).strip()
+    text = re.sub(r'\s+', ' ', text).strip()
+    return re.sub(r'\s+([,.!?;:])(?=\s|$)', r'\1', text)
 
 
 def ensure_dir(path: str):

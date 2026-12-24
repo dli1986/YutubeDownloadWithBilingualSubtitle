@@ -21,6 +21,46 @@ def _ms_to_srt(ms: int) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{f:03d}"
 
 
+_SPLIT_BEFORE = frozenset({'and', 'but', 'so', 'or', 'because', 'which', 'that', 'when', 'where',
+                           'who', 'while', 'although', 'though', 'if', 'then'})
+_NO_SPLIT_AFTER = frozenset({'the', 'a', 'an', 'of', 'to', 'in', 'for', 'on', 'at', 'by', 'with', 'from',
+                             'and', 'or', 'but', 'that', 'which', 'is', 'are', 'was', 'were', 'my',
+                             'your', 'our', 'their', 'his', 'her', 'its', 'this', 'these', 'those'})
+# 断开时切断的依存关系代价：名词短语/助动词/介宾内部最重，动宾/主谓次之，其余很轻
+_TIGHT_DEPS = frozenset({'compound', 'amod', 'det', 'poss', 'nummod', 'quantmod', 'predet', 'case', 'aux',
+                         'auxpass', 'neg', 'prt', 'flat', 'fixed', 'pobj', 'nmod'})
+_MEDIUM_DEPS = frozenset({'dobj', 'attr', 'acomp', 'xcomp', 'nsubj', 'nsubjpass'})
+
+
+def _split_long(ws: list, limit: int) -> list:
+    """超过 limit 字符的字幕组在最自然的位置一分为二并递归，直到每段都不超长。"""
+    text = join_words(ws)
+    if len(text) <= limit or len(ws) < 2:
+        return [ws]
+    lo, hi = (1, len(ws) - 3) if len(ws) >= 4 else (0, len(ws) - 2)
+    doc = SemanticBreakScorer.get()._parse(text)
+    best, best_score = lo, None
+    for k in range(lo, hi + 1):
+        left, right = join_words(ws[:k + 1]), join_words(ws[k + 1:])
+        last = left.split()[-1].lower().strip('.,!?;:"\'') if left.split() else ''
+        nxt = right.split()[0].lower().strip('.,!?;:"\'') if right.split() else ''
+        gap = ws[k + 1]['abs_ms'] - (ws[k]['abs_ms'] + ws[k]['dur_ms'])
+        score = 3 if left.endswith(('.', '!', '?')) or ws[k].get('speaker_change') else \
+            2 if left.endswith((',', ';', ':')) else 0
+        if doc is not None:
+            b = len(left)
+            score -= sum(3 if t.dep_ in _TIGHT_DEPS else 1.5 if t.dep_ in _MEDIUM_DEPS else 0.5
+                         for t in doc if (t.idx < b) != (t.head.idx < b))
+        score += 1.5 if nxt in _SPLIT_BEFORE else 0
+        score -= 3 if last in _NO_SPLIT_AFTER else 0
+        score += min(max(gap, 0) / 500, 2)
+        score -= 2 * abs(len(left) - len(right)) / len(text)
+        score -= 1 * ((len(left) > limit) + (len(right) > limit))
+        if best_score is None or score > best_score:
+            best, best_score = k, score
+    return _split_long(ws[:best + 1], limit) + _split_long(ws[best + 1:], limit)
+
+
 # ── Semantic Break Scorer (spaCy-backed, lazy-loaded) ────────────────────────
 class SemanticBreakScorer:
     """
@@ -601,6 +641,14 @@ class WhisperTranscriber:
                 # 拼接本 event 所有词；首词可能无前导空格，跨词补空格
                 text = join_words([{'word': seg['utf8']} for seg in segs
                                    if seg.get('utf8') and seg['utf8'] != '\n'])
+                text = re.sub(r'^>>\s*', '', text)
+                # YouTube 常把上一句的标点放在本行开头（", go to"），挪回上一条末尾
+                lead = re.match(r'^([,.!?;:]+)\s*', text)
+                if lead:
+                    if entries:
+                        s_p, e_p, t_p = entries[-1]
+                        entries[-1] = (s_p, e_p, t_p + lead.group(1))
+                    text = text[lead.end():]
                 if not text:
                     continue
 
@@ -678,6 +726,19 @@ class WhisperTranscriber:
                     else:
                         # 最后一词：持续到 event 结束或默认 200ms
                         dur_ms = max(200, (t_base + d_ev) - abs_ms) if d_ev > 0 else 200
+                    # ">>" 是 YouTube 的换人说话标记：不显示，但在换人处强制断句
+                    if word.lstrip().startswith('>>'):
+                        word = word.lstrip()[2:].lstrip()
+                        if words:
+                            words[-1]['speaker_change'] = True
+                        if not word:
+                            continue
+                    # 只有标点的片段属于前一个词，否则断句时认不出句尾，还会拼出 "office ,"
+                    if re.fullmatch(r'\s*[,.!?;:]+\s*', word):
+                        if words:
+                            words[-1]['word'] = words[-1]['word'].rstrip() + word.strip()
+                            words[-1]['dur_ms'] += max(50, dur_ms)
+                        continue
                     words.append({'abs_ms': abs_ms, 'dur_ms': max(50, dur_ms), 'word': word})
 
             logger.info(f"json3词流提取完成：{len(words)} 词 ← {json3_path}")
@@ -716,8 +777,8 @@ class WhisperTranscriber:
         for i in range(len(words) - 1):
             last_char = words[i]['word'].rstrip()[-1:]
 
-            # Sentence-ending punctuation: always a strong break
-            if last_char in '.!?':
+            # Sentence end or speaker change: always a strong break
+            if last_char in '.!?' or words[i].get('speaker_change'):
                 scores.append(1.0)
                 continue
 
@@ -1073,6 +1134,9 @@ class WhisperTranscriber:
                         cur_chars += add
                 if cur:
                     sub_groups.append(cur)
+                # 语义拆分遇到“不可断”位置会保持原样，这里按绝对长度兜底
+                sub_groups = [p for sg in sub_groups
+                              for p in _split_long(sg, int(max_chars_per_line * 1.4))]
                 # ────────────────────────────────────────────────────────────
 
                 for sg in sub_groups:
@@ -1100,13 +1164,32 @@ class WhisperTranscriber:
                 logger.warning("words_to_srt: 分组结果为空")
                 return False
 
-            # 相邻条目间隔保证（末尾钳位）
+            # 下一条来得太近、撑不到最短时长的短条：并入相邻条目，否则重叠部分会在双语合并时被截成闪现条
+            limit = int(max_chars_per_line * 1.4)
+            merged: list = []
+            carry = None
+            for i, (s_i, e_i, t_i) in enumerate(entries):
+                if carry:
+                    s_i, t_i, carry = carry[0], f"{carry[1]} {t_i}", None
+                nxt = entries[i + 1] if i + 1 < len(entries) else None
+                if nxt and nxt[0] - min_gap_ms - s_i < min_dur_ms:
+                    if merged and s_i - merged[-1][1] <= 1000 and len(merged[-1][2]) + 1 + len(t_i) <= limit:
+                        ps, pe, pt = merged[-1]
+                        merged[-1] = (ps, max(pe, e_i), f"{pt} {t_i}")
+                        continue
+                    if len(t_i) + 1 + len(nxt[2]) <= limit:
+                        carry = (s_i, t_i)
+                        continue
+                merged.append((s_i, e_i, t_i))
+            entries = merged
+
+            # 相邻条目间隔保证：宁可短于最短时长，也不与下一条重叠
             for i in range(len(entries) - 1):
                 s_i, e_i, t_i = entries[i]
                 s_next = entries[i + 1][0]
                 max_end = s_next - min_gap_ms
                 if e_i > max_end:
-                    entries[i] = (s_i, max(s_i + min_dur_ms, max_end), t_i)
+                    entries[i] = (s_i, max(max_end, min(s_i + min_dur_ms, s_next)), t_i)
 
             srt_lines = []
             for idx, (start, end, text) in enumerate(entries, 1):
