@@ -128,7 +128,8 @@ class GithubCopilotProvider:
 
     # ── Public API (sync) ────────────────────────────────────────────────────
 
-    def call(self, prompt: str, timeout: int = 120) -> Optional[str]:
+    def call(self, prompt: str, timeout: int = 120, model: Optional[str] = None,
+             reasoning_effort: Optional[str] = None) -> Optional[str]:
         """
         Send *prompt* to the Copilot model and return the full response text.
         Creates a fresh, isolated session per call (no shared conversation
@@ -139,7 +140,7 @@ class GithubCopilotProvider:
         if not self._ready or not self._loop:
             return None
         future = asyncio.run_coroutine_threadsafe(
-            self._async_call(prompt, timeout), self._loop
+            self._async_call(prompt, timeout, model or self.model, reasoning_effort), self._loop
         )
         try:
             # Extra margin covers session create/abort/delete around the model wait
@@ -165,7 +166,8 @@ class GithubCopilotProvider:
         self._client = CopilotClient(**kwargs)
         await self._client.start()
 
-    async def _async_call(self, prompt: str, timeout: float) -> Optional[str]:
+    async def _async_call(self, prompt: str, timeout: float, model: str,
+                          reasoning_effort: Optional[str]) -> Optional[str]:
         from copilot.session_events import AssistantMessageData, SessionIdleData
         from copilot.session import PermissionHandler
 
@@ -175,7 +177,8 @@ class GithubCopilotProvider:
         # A fresh session per call → no residual translation context
         session = await self._client.create_session(
             on_permission_request=PermissionHandler.approve_all,
-            model=self.model,
+            model=model,
+            reasoning_effort=reasoning_effort,
             # Replace the default Copilot CLI system prompt with a minimal one.
             # "replace" mode removes agent scaffolding — fine for translation tasks.
             system_message={

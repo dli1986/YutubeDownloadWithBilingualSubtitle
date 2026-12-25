@@ -20,6 +20,16 @@ downloader:
   download_original_subtitles: true
   # 代理设置（可选，格式：http://proxy:port）
   proxy: null
+  # 只用 IPv4 连接 YouTube（等同 --force-ipv4），保持 false，让系统自己选路。（2026-12-25 排查结论）
+  # - IPv6 故障时的症状：每个频道扫描固定约 2 分 45 秒，"Downloading webpage" 也卡住。
+  #   原因：YouTube 的 DNS 先返回 8 个 IPv6 地址，yt-dlp 逐个等满 20 秒超时，约 160 秒后才轮到 IPv4。
+  # - 陷阱：公司电脑上的 Cisco Umbrella 网关（SWG Agent，家里也在运行）只拦截 IPv4。
+  #   改成 true 后，所有下载都会经过公司网关，被限速到约 180KB/s，并且中途断线、无法续传（只能从头下）。
+  #   IPv6 直连不受影响（前几天在家约 1.8MB/s）。
+  # - 检查：分别用 IPv6 和 IPv4 与 www.youtube.com:443 建立 TLS 连接，看证书签发者。
+  #   签发者是 Google Trust Services 表示直连，是 Cisco Umbrella SubCA 表示经过公司网关。
+  # - 处理：IPv6 出故障时，重启电脑或路由器，不要改成 true。
+  force_ipv4: false
   # 认证方式（二选一，cookies_from_browser 优先）
   # 方式1：直接读取浏览器 cookies（推荐，无文件落盘风险）
   #   支持: chrome / firefox / edge / safari / brave / chromium
@@ -84,7 +94,13 @@ translator:
   #   4. gh CLI 已登录凭证（运行过 gh auth login）
   # 首次使用前运行：pip install github-copilot-sdk && python -m copilot download-runtime
   github_copilot:
-    model: "claude-sonnet-5"   # 可选: claude-sonnet-5, claude-sonnet-4.6, gpt-5.4, gpt-5.5 等（SDK 不支持 temperature）
+    model: "claude-sonnet-5"   # 翻译和标题用（SDK 不支持 temperature）。可选模型以订阅为准，如 claude-sonnet-5.6、claude-opus-5.5、gpt-6-sol
+    # 断点投票（50 道好/坏断点判断题）用不思考的 GPT 模型（2026-12-25 实测）：
+    #   claude-sonnet-5 默认会自行"思考"，一批偶尔要 36–79 秒；重复的儿歌歌词甚至会卡死。
+    #   gpt-6-luna 设成 none 后每批 3–6 秒、不会卡住；各模型投票对最终字幕的影响都在 2–3% 的字幕条以内。
+    #   模型退役时只改这里；用 diagnostics/copilot_vote_diag.py 可以先对比新模型。
+    vote_model: "gpt-6-luna"
+    vote_reasoning_effort: "none"
 
 # 视频类型配置
 # ──────────────────────────────────────────────────────────────

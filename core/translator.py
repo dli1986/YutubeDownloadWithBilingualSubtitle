@@ -78,15 +78,16 @@ Translation:"""
             return False
 
     def _call_llm(self, prompt: str, temperature: Optional[float] = None,
-                  max_tokens: int = 2000) -> Optional[str]:
-        """调用当前 LLM 提供商，失败返回 None。temperature/max_tokens 只对 Ollama 生效（Copilot SDK 不支持）。"""
+                  max_tokens: int = 2000, timeout: int = 120, model: Optional[str] = None,
+                  reasoning_effort: Optional[str] = None) -> Optional[str]:
+        """调用当前 LLM 提供商，失败返回 None。temperature/max_tokens 只对 Ollama 生效，timeout/model/reasoning_effort 只对 Copilot 生效。"""
         try:
             if self.provider == 'github_copilot':
                 client = self.clients.get('github_copilot')
                 if client is None:
                     logger.error("GitHub Copilot客户端未初始化，请确认已完成认证")
                     return None
-                result = client.call(prompt)
+                result = client.call(prompt, timeout=timeout, model=model, reasoning_effort=reasoning_effort)
                 return result.strip() if result else None
             if self.provider == 'ollama':
                 if not self._ensure_ollama_client():
@@ -274,6 +275,9 @@ Translation:"""
 
         WINDOW = 6   # words of context each side of boundary
         BATCH  = 50
+        copilot_cfg = self.config.get('github_copilot', {})
+        vote_model = copilot_cfg.get('vote_model')
+        vote_effort = copilot_cfg.get('vote_reasoning_effort')
 
         all_votes: dict = {}
 
@@ -299,7 +303,8 @@ Translation:"""
                 "No explanations.\nExample:\n1: Y\n2: N\n3: Y"
             )
 
-            raw = self._call_llm(prompt)
+            # Non-thinking model answers in 3–6 s; 60 s only bounds rare hangs
+            raw = self._call_llm(prompt, timeout=60, model=vote_model, reasoning_effort=vote_effort)
             if raw:
                 for m in re.finditer(r'(\d+)\s*[:.)]\s*([YyNn])', raw):
                     n = int(m.group(1)) - 1
