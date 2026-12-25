@@ -183,6 +183,8 @@ class VideoDownloader:
 
         if self.config.get('proxy'):
             ydl_opts['proxy'] = self.config['proxy']
+        if self.config.get('force_ipv4'):
+            ydl_opts['source_address'] = '0.0.0.0'
         self._apply_cookies(ydl_opts)
 
         pot_provider = self.config.get('pot_provider', 'bgutil')

@@ -39,6 +39,8 @@ _MIN_SECS = lambda mins: mins * 60
 def _inject_cookies(opts: dict, config: dict) -> dict:
     """将 cookies 配置注入 yt-dlp opts（复用，避免重复代码）。"""
     dl_cfg = config.get('downloader', {})
+    if dl_cfg.get('force_ipv4'):
+        opts['source_address'] = '0.0.0.0'
     browser = dl_cfg.get('cookies_from_browser')
     if browser:
         profile = dl_cfg.get('cookies_from_browser_profile')
